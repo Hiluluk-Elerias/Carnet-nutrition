@@ -1898,7 +1898,17 @@ function showAiItems(items, src = 'photo', plat = '') {
 }
 
 /* ---------- Graphique SVG ---------- */
-function chart(dates, sets, unit = '') {
+/* ---------- Changements de balance ----------
+   S.settings.scales = [{ d: 'AAAA-MM-JJ', name }] : chaque balance a ses propres formules de masse grasse.
+   La tendance de masse grasse repart donc de zéro à chaque changement, et on ne compare jamais deux balances entre elles. */
+function scaleList() { return (S.settings.scales || []).filter(x => x && x.d).slice().sort((x, y) => x.d < y.d ? -1 : x.d > y.d ? 1 : 0); }
+function scaleIdx(k) { let i = -1; scaleList().forEach((x, j) => { if (x.d <= k) i = j; }); return i; }
+function bfTrend(dates) {
+  const out = []; let t = null, sc;
+  dates.forEach(k => { const i = scaleIdx(k); if (i !== sc) { t = null; sc = i; } const v = S.days[k] && S.days[k].bf; if (v != null) t = t == null ? +v : t + 0.15 * (+v - t); out.push(t); });
+  return out;
+}
+function chart(dates, sets, unit = '', marks = []) {
   const W = 600, H = 210, L = 44, R = 8, T = 8, B = 22;
   const ys = sets.flatMap(s => s.v.filter(v => v != null));
   if (!ys.length || dates.length < 2) return '<p class="mute">Pas encore assez de données.</p>';
@@ -1908,6 +1918,7 @@ function chart(dates, sets, unit = '') {
   let g = '';
   for (let j = 0; j <= 3; j++) { const v = lo + (hi - lo) * j / 3; g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" style="stroke:var(--line);stroke-dasharray:3 4"/><text x="${L - 4}" y="${Y(v) + 4}" text-anchor="end">${hi - lo > 50 ? r0(v) : r1(v)}${unit}</text>`; }
   [0, Math.floor((dates.length - 1) / 2), dates.length - 1].forEach(i => { g += `<text x="${X(i)}" y="${H - 5}" text-anchor="${i === 0 ? 'start' : i === dates.length - 1 ? 'end' : 'middle'}">${dates[i].slice(8, 10)}/${dates[i].slice(5, 7)}</text>`; });
+  for (const m of marks) { const x = X(m.i), right = x > W * 0.7; g += `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${T}" y2="${H - B}" style="stroke:var(--mute);stroke-width:1.4;stroke-dasharray:3 3"/><text x="${(right ? x - 4 : x + 4).toFixed(1)}" y="${T + 11}" text-anchor="${right ? 'end' : 'start'}">${esc(m.label)}</text>`; }
   for (const s of sets) {
     if (s.dots) { s.v.forEach((v, i) => { if (v != null) g += `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.2" style="fill:${s.color};opacity:.55"/>`; }); continue; }
     let d = '', pen = false;
@@ -1941,12 +1952,18 @@ function renderPoids() {
     const wk = n > 7 && res.trend[n - 8] != null ? lastT - res.trend[n - 8] : null;
     // Masse grasse : moyenne lissée (l'impédancemètre est très variable d'un jour à l'autre)
     const bf = ser.dates.map(k => S.days[k] && S.days[k].bf != null ? +S.days[k].bf : null);
-    const bfT = []; let t = null; bf.forEach(v => { if (v != null) t = t == null ? v : t + 0.15 * (v - t); bfT.push(t); });
+    const bfT = bfTrend(ser.dates);
     const lastBf = bfT[n - 1];
     h += `<div class="card"><div class="row" style="justify-content:space-between"><div><div class="big">${lastT != null ? r1(lastT) : '—'} kg</div><div class="mute">poids tendance</div></div><div style="text-align:right"><div style="font-size:20px;font-weight:600">${wk == null ? '—' : (wk > 0 ? '+' : '') + wk.toFixed(2).replace('.', ',') + ' kg'}</div><div class="mute">sur 7 jours</div></div></div>
       ${lastBf != null && lastT != null ? `<div class="grid2" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)"><div><b style="font-size:18px">${r1(lastBf)} %</b><div class="mute xs">masse grasse (tendance) · ${r1(lastT * lastBf / 100)} kg</div></div><div style="text-align:right"><b style="font-size:18px">${r1(lastT * (1 - lastBf / 100))} kg</b><div class="mute xs">masse maigre estimée</div></div></div>` : ''}</div>`;
     h += `<div class="card">${rangeBtns()}${chart(ser.dates.slice(a), [{ name: 'Pesées', v: ser.w.slice(a), color: 'var(--mute)', dots: true }, { name: 'Tendance', v: res.trend.slice(a), color: 'var(--acc)', area: true }])}</div>`;
-    if (bf.some(v => v != null)) h += `<div class="card"><h2>Masse grasse (balance)</h2>${chart(ser.dates.slice(a), [{ name: 'Mesures', v: bf.slice(a), color: 'var(--mute)', dots: true }, { name: 'Tendance', v: bfT.slice(a), color: 'var(--f)', area: true }], ' %')}<p class="mute xs" style="margin-bottom:0">L’impédancemètre varie beaucoup selon l’hydratation : fie-toi à la tendance, pas à la mesure du jour.</p></div>`;
+    if (bf.some(v => v != null)) {
+      const sl = scaleList(), shown = ser.dates.slice(a), marks = [];
+      sl.slice(1).forEach(x => { const i = shown.findIndex(k => k >= x.d); if (i > 0) marks.push({ i, label: x.name }); });
+      const cur2 = sl[scaleIdx(today())], prev2 = sl[scaleIdx(today()) - 1];
+      const scaleNote = cur2 ? `<p class="mute xs" style="margin:8px 0 0">Balance : <b>${esc(cur2.name)}</b>${prev2 ? ` depuis le ${fmtDate(cur2.d).toLowerCase()} (avant : ${esc(prev2.name)}). Deux balances ne calculent pas la masse grasse de la même façon : la tendance repart de zéro au changement, ne compare pas les valeurs d’avant et d’après.` : ''}</p>` : '';
+      h += `<div class="card"><h2>Masse grasse (balance)</h2>${chart(shown, [{ name: 'Mesures', v: bf.slice(a), color: 'var(--mute)', dots: true }, { name: 'Tendance', v: bfT.slice(a), color: 'var(--f)', area: true }], ' %', marks)}<p class="mute xs" style="margin-bottom:0">L’impédancemètre varie beaucoup selon l’hydratation : fie-toi à la tendance, pas à la mesure du jour.</p>${scaleNote}<button class="btn sm" id="scaleBtn" style="margin-top:10px">Changement de balance…</button></div>`;
+    }
     const rows = ser.dates.map((k, i) => [k, ser.w[i], res.trend[i], bf[i]]).filter(x => x[1] != null).slice(-14).reverse();
     h += `<div class="card"><h2>Dernières pesées</h2><table><tr><th>Date</th><th>Pesée</th><th>Tendance</th><th>MG %</th></tr>${rows.map(([k, w, tr, b]) => `<tr><td>${fmtDate(k)}</td><td>${r1(w)}</td><td>${tr != null ? r1(tr) : ''}</td><td>${b != null ? r1(b) : ''}</td></tr>`).join('')}</table></div>`;
   }
@@ -1958,6 +1975,12 @@ function renderPoids() {
   h += bodyAnalysisCard();
   $('#main').innerHTML = h;
   $('#wSave').onclick = () => { const dd = day(cur); dd.weight = num($('#wIn2').value); dd.bf = num($('#bfIn2').value); dd.steps = num($('#stIn2').value); save(); toast('Enregistré'); render(); };
+  if ($('#scaleBtn')) $('#scaleBtn').onclick = () => {
+    const name = (prompt(`Nom de la nouvelle balance (changement daté du ${fmtDate(cur).toLowerCase()}) :`) || '').trim(); if (!name) return;
+    let L = (S.settings.scales || []).filter(x => x.d !== cur);
+    if (!L.length) { const first = Object.keys(S.days).filter(k => S.days[k].bf != null && k < cur).sort()[0]; const old = first && (prompt('Nom de la balance utilisée avant (facultatif) :') || '').trim(); if (old) L.push({ d: first, name: old }); }
+    L.push({ d: cur, name: name.slice(0, 40) }); S.settings.scales = L; save(); toast('Changement de balance enregistré'); render();
+  };
   $('#measSave').onclick = () => {
     const o = {}; document.querySelectorAll('[data-meas]').forEach(el => { const v = num(el.value); if (v != null) o[el.dataset.meas] = v; });
     const dd = day(cur); if (Object.keys(o).length) dd.meas = o; else delete dd.meas;
@@ -1983,7 +2006,7 @@ function measSessions() {
 function trendsAt() {
   const ser = series(); if (!ser) return () => ({});
   const r = run(ser, { ...S.settings, alpha: DISPLAY_ALPHA });
-  const bfT = []; let t = null; ser.dates.forEach(k => { const v = S.days[k] && S.days[k].bf; if (v != null) t = t == null ? +v : t + 0.15 * (+v - t); bfT.push(t); });
+  const bfT = bfTrend(ser.dates);
   return k => { let w = null, bf = null; ser.dates.forEach((d, i) => { if (d <= k) { if (r.trend[i] != null) w = r.trend[i]; if (bfT[i] != null) bf = bfT[i]; } }); return { w, bf }; };
 }
 function analyzeBody(a, b, at) {
@@ -1991,8 +2014,8 @@ function analyzeBody(a, b, at) {
   const limbsK = ['bras', 'avantbras', 'cuisse', 'mollet'].filter(k => d(k) != null);
   const limb = limbsK.length ? limbsK.reduce((x, k) => x + d(k), 0) / limbsK.length : null;
   const waist = d('taille'), hips = d('hanches'), chest = d('poitrine');
-  const A = at(a.end), B = at(b.end), dW = A.w != null && B.w != null ? B.w - A.w : null, dBF = A.bf != null && B.bf != null ? B.bf - A.bf : null;
-  const fatKg = A.w != null && B.w != null && A.bf != null && B.bf != null ? B.w * B.bf / 100 - A.w * A.bf / 100 : null, leanKg = fatKg != null ? dW - fatKg : null;
+  const A = at(a.end), B = at(b.end), sameScale = scaleIdx(a.end) === scaleIdx(b.end), dW = A.w != null && B.w != null ? B.w - A.w : null, dBF = sameScale && A.bf != null && B.bf != null ? B.bf - A.bf : null;
+  const fatKg = sameScale && A.w != null && B.w != null && A.bf != null && B.bf != null ? B.w * B.bf / 100 - A.w * A.bf / 100 : null, leanKg = fatKg != null ? dW - fatKg : null;
   // Perte de graisse : taille en baisse, ou masse grasse (balance) en baisse nette sans hausse de la taille
   const Wd = (waist != null && waist <= -0.75) || (fatKg != null && fatKg <= -0.8 && !(waist != null && waist >= 0.75)), Wu = waist != null && waist >= 0.75 && !(fatKg != null && fatKg <= -0.8), Lu = limb != null && limb >= 0.3, Ld = limb != null && limb <= -0.3;
   let v;
@@ -2015,6 +2038,7 @@ function analyzeBody(a, b, at) {
   const notes = [];
   if (fatKg != null && Math.abs(dW) >= 0.3) notes.push(`D’après la balance : environ ${(fatKg > 0 ? '+' : '') + fatKg.toFixed(1).replace('.', ',')} kg de graisse et ${(leanKg > 0 ? '+' : '') + leanKg.toFixed(1).replace('.', ',')} kg de masse maigre (eau comprise, donc indicatif).`);
   if (chest != null && Math.abs(chest) >= 1.5) notes.push(`La poitrine a ${chest < 0 ? 'baissé' : 'augmenté'} (${cm(chest)}) : c’est la mesure la plus sensible à la respiration et à la posture, à prendre avec prudence.`);
+  if (!sameScale) notes.push('Changement de balance entre ces deux séances : la masse grasse n’est pas comparée, l’analyse repose sur les mensurations et le poids.');
   const days = Math.round((new Date(b.end) - new Date(a.end)) / 864e5);
   if (days < 7) notes.push(`Seulement ${days} jour${days > 1 ? 's' : ''} d’écart : sur une période aussi courte, l’eau et la digestion peuvent jouer. À confirmer à la prochaine séance.`);
   return { v, facts, notes, days };
