@@ -23,6 +23,8 @@ header{position:sticky;top:0;background:var(--bg);padding:14px 18px 8px;display:
 header h1{font-size:26px;font-weight:800;letter-spacing:-.02em;margin:0;flex:1}
 .pill{border:0;background:var(--card);color:var(--acc);font-weight:600;font-size:13px;padding:7px 12px;border-radius:999px;box-shadow:var(--shadow)}
 main{padding:4px 14px 12px;max-width:640px;margin:0 auto}
+/* Choix Jour / 7 jours / 30 jours (onglet Nutriments) : reste visible sous l'en-tête quand on fait défiler */
+.segfix{position:sticky;top:var(--hdrH,52px);z-index:4;background:var(--bg);margin:0 -14px;padding:4px 14px 0}
 .card{background:var(--card);border-radius:20px;padding:16px;margin-bottom:12px;box-shadow:var(--shadow)}
 .card h2{font-size:15px;font-weight:700;margin:0 0 10px}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:color-mix(in srgb,var(--card) 88%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--line);z-index:6;padding-bottom:env(safe-area-inset-bottom)}
@@ -225,6 +227,8 @@ tr:last-child td{border-bottom:0}
 <input type="file" id="fileLabel" accept="image/*" capture="environment" hidden>
 
 <script>
+// Hauteur de l'en-tête, pour coller le sélecteur de période juste dessous
+(function () { const h = document.querySelector('header'); if (!h) return; const set = () => document.documentElement.style.setProperty('--hdrH', h.offsetHeight + 'px'); set(); addEventListener('resize', set); if (window.ResizeObserver) new ResizeObserver(set).observe(h); })();
 /* ===================== Données ===================== */
 const KEY = 'carnet-nutrition-v1';
 const MEALS = ['Petit-déjeuner', 'Déjeuner', 'Collations', 'Dîner'];
@@ -789,7 +793,7 @@ function nutStats(days, noSup) {
 function renderNutri() {
   const days = nutriDays(), T = targets(), { out, ents } = nutStats(days), shown = nutShown();
   const per = nutriPer === 'jour' ? fmtDate(cur) : `moyenne des ${days.length} derniers jours saisis`;
-  let h = `<div class="segm">${[['jour', 'Jour'], ['7', '7 jours'], ['30', '30 jours']].map(([v, l]) => `<button data-per="${v}" class="${nutriPer === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  let h = `<div class="segfix"><div class="segm">${[['jour', 'Jour'], ['7', '7 jours'], ['30', '30 jours']].map(([v, l]) => `<button data-per="${v}" class="${nutriPer === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
   if (nutriPer === 'jour') h += weekStrip();
   h += alertsCard(nutAlerts());
   h += `<div class="card"><div class="row" style="justify-content:space-between;align-items:center"><div><h2 style="margin:0">Nutriments</h2><div class="mute xs">${esc(per)}</div></div>
