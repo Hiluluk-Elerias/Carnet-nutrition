@@ -978,8 +978,8 @@ function renderJournal() {
   }
   document.querySelectorAll('[data-mm]').forEach(b => b.onclick = () => openMealMenu(b.dataset.mm));
   if ($('#fibIdeas')) $('#fibIdeas').onclick = openFiberIdeas;
-  $('#wIn').onchange = e => { const v = num(e.target.value); day(cur).weight = v; save(); toast(v == null ? 'Pesée effacée' : 'Poids enregistré'); render(); };
-  $('#bfIn').onchange = e => { const v = num(e.target.value); day(cur).bf = v; save(); toast(v == null ? 'Masse grasse effacée' : 'Masse grasse enregistrée'); render(); };
+  $('#wIn').onchange = e => { const v = num(e.target.value); day(cur).weight = v; delete day(cur).wSrc; save(); toast(v == null ? 'Pesée effacée' : 'Poids enregistré'); render(); };
+  $('#bfIn').onchange = e => { const v = num(e.target.value); day(cur).bf = v; delete day(cur).bfSrc; save(); toast(v == null ? 'Masse grasse effacée' : 'Masse grasse enregistrée'); render(); };
   if ($('#doUpd')) $('#doUpd').onclick = doUpdate;
   if ($('#doCk')) $('#doCk').onclick = () => { doCheckin(); toast('Check-in validé : objectifs mis à jour pour la semaine'); render(); };
   if ($('#alGo')) $('#alGo').onclick = () => { tab = 'nutri'; render(); window.scrollTo(0, 0); };
@@ -1978,7 +1978,7 @@ function renderPoids() {
     <button class="btn pri" id="measSave" style="margin-top:10px">Enregistrer les mensurations</button></div>`;
   h += bodyAnalysisCard();
   $('#main').innerHTML = h;
-  $('#wSave').onclick = () => { const dd = day(cur); dd.weight = num($('#wIn2').value); dd.bf = num($('#bfIn2').value); dd.steps = num($('#stIn2').value); save(); toast('Enregistré'); render(); };
+  $('#wSave').onclick = () => { const dd = day(cur); for (const [k, src, id] of [['weight', 'wSrc', '#wIn2'], ['bf', 'bfSrc', '#bfIn2'], ['steps', 'stSrc', '#stIn2']]) { const v = num($(id).value); if (v !== dd[k]) delete dd[src]; dd[k] = v; } save(); toast('Enregistré'); render(); };
   if ($('#scaleBtn')) $('#scaleBtn').onclick = () => {
     const name = (prompt(`Nom de la nouvelle balance (changement daté du ${fmtDate(cur).toLowerCase()}) :`) || '').trim(); if (!name) return;
     let L = (S.settings.scales || []).filter(x => x.d !== cur);
@@ -2235,6 +2235,60 @@ function reminderDue() {
   const last = lastMeasDate();
   return !last || last < addDays(today(), -5);
 }
+/* ---------- Health Connect (APK Android) : poids et masse grasse (balance Renpho…), pas ---------- */
+// Les valeurs saisies à la main ne sont jamais remplacées ; seules celles importées (wSrc/bfSrc/stSrc = 'hc') sont mises à jour.
+const HC_TYPES = ['weight', 'bodyFat', 'steps'];
+function hcPlugin() { if (!NATIVE) return null; try { return (window.Capacitor.Plugins && window.Capacitor.Plugins.Health) || window.Capacitor.registerPlugin('Health'); } catch (e) { return null; } }
+const localDay = iso => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+let hcBusy = false;
+async function hcImport(manual) {
+  const H = hcPlugin(); if (!H || !S.settings.hcOn || hcBusy) return; hcBusy = true;
+  try {
+    const av = await H.isAvailable(); if (!av || !av.available) { if (manual) toast('Health Connect indisponible' + (av && av.reason ? ' : ' + av.reason : '')); return; }
+    const t0 = new Date(); t0.setHours(0, 0, 0, 0); t0.setDate(t0.getDate() - 29);
+    const start = t0.toISOString(), end = new Date().toISOString();
+    let nW = 0, nB = 0, nS = 0;
+    // première mesure de chaque jour (la pesée du matin)
+    const firstOf = list => { const by = {}; for (const x of list || []) { const k = localDay(x.startDate); if (!by[k] || x.startDate < by[k].startDate) by[k] = x; } return by; };
+    const read = async t => { try { return (await H.readSamples({ dataType: t, startDate: start, endDate: end, limit: 1000, ascending: true })).samples || []; } catch (e) { return []; } };
+    for (const [k, x] of Object.entries(firstOf(await read('weight')))) {
+      const v = Math.round(+x.value * 10) / 10; if (!(v > 20)) continue; const ex = S.days[k];
+      if (!ex || ex.weight == null || ex.wSrc === 'hc') { const d = day(k); if (d.weight !== v) nW++; d.weight = v; d.wSrc = 'hc'; }
+    }
+    for (const [k, x] of Object.entries(firstOf(await read('bodyFat')))) {
+      let v = +x.value; if (v > 0 && v <= 1) v *= 100; v = Math.round(v * 10) / 10; if (!(v > 2 && v < 70)) continue; const ex = S.days[k];
+      if (!ex || ex.bf == null || ex.bfSrc === 'hc') { const d = day(k); if (d.bf !== v) nB++; d.bf = v; d.bfSrc = 'hc'; }
+    }
+    try {
+      const r = await H.queryAggregated({ dataType: 'steps', startDate: start, endDate: end, bucket: 'day', aggregation: 'sum' });
+      for (const x of (r && r.samples) || []) {
+        const k = localDay(x.startDate), v = Math.round(+(x.value != null ? x.value : x.values && x.values.sum) || 0); if (!(v > 0)) continue; const ex = S.days[k];
+        if (!ex || ex.steps == null || ex.stSrc === 'hc') { const d = day(k); if (d.steps !== v) nS++; d.steps = v; d.stSrc = 'hc'; }
+      }
+    } catch (e) {}
+    S.settings.hcLast = Date.now(); save();
+    if (nW || nB || nS) render();
+    if (manual) toast(nW || nB || nS ? `Importé : ${nW} pesée(s), ${nB} masse(s) grasse(s), ${nS} jour(s) de pas` : 'Déjà à jour');
+  } catch (e) { if (manual) toast('Health Connect : ' + (e.message || e), 4000); }
+  finally { hcBusy = false; }
+}
+async function hcEnable() {
+  const H = hcPlugin(); if (!H) return toast('Disponible dans l’appli Android uniquement');
+  try {
+    const av = await H.isAvailable(); if (!av || !av.available) return toast('Health Connect indisponible sur ce téléphone' + (av && av.reason ? ' : ' + av.reason : ''), 4000);
+    const r = await H.requestAuthorization({ read: HC_TYPES, write: [] });
+    if (!(r && r.readAuthorized && r.readAuthorized.length)) return toast('Autorisation refusée dans Health Connect', 4000);
+    S.settings.hcOn = true; save(); await hcImport(true); render();
+  } catch (e) { toast('Health Connect : ' + (e.message || e), 4000); }
+}
+function hcCard() {
+  if (!NATIVE) return '';
+  const on = S.settings.hcOn, last = S.settings.hcLast ? new Date(S.settings.hcLast).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
+  return `<div class="card"><h2>Health Connect</h2>
+    <p class="mute" style="margin-top:0">Récupère automatiquement ton <b>poids</b> et ta <b>masse grasse</b> (balance Renpho, via Health Connect) et tes <b>pas</b>, sur les 30 derniers jours, à chaque ouverture de l’appli. Tes saisies manuelles ne sont jamais remplacées.</p>
+    ${on ? `<div class="mute xs" style="margin-bottom:8px">Activé${last ? ` · dernier import : ${last}` : ''}</div>` : ''}
+    <div class="row wrap">${on ? '<button class="btn pri" id="hcNow">Importer maintenant</button><button class="btn" id="hcOff">Désactiver</button>' : '<button class="btn pri" id="hcOn">Activer</button>'}</div></div>`;
+}
 function reminderCard() {
   if (!reminderDue()) return '';
   return `<div class="card remind"><div style="font-weight:700">C’est le jour des mensurations</div><div class="mute xs" style="margin:2px 0 8px">Tour de taille, hanches, bras… en 2 minutes, avant le petit-déjeuner.</div><button class="btn pri sm" id="goMeas">Les saisir</button></div>`;
@@ -2463,6 +2517,7 @@ function renderReglages() {
   ${NATIVE ? `<div class="card"><h2>Appli Android</h2><p class="mute" style="margin-top:0">Version installée : ${UPD.installed ? '1.' + UPD.installed : esc(UPD.name || '?')}${UPD.latest ? ' · dernière publiée : 1.' + UPD.latest : ''}</p>
     <div class="row wrap">${updAvailable() ? '<button class="btn pri" id="doUpd2">Mettre à jour</button>' : ''}<button class="btn" id="chkUpd">Vérifier les mises à jour</button></div>
     <p class="mute xs" style="margin-bottom:0">Les améliorations de l’appli arrivent toutes seules. Une réinstallation n’est demandée que pour les changements de la partie Android.</p></div>` : ''}
+  ${hcCard()}
   <div class="card"><h2>Mise à jour des objectifs</h2>
     <div class="grid2"><div><label>Fréquence</label><select data-k="targetMode" data-str><option value="jour" ${s.targetMode !== 'semaine' ? 'selected' : ''}>Chaque jour</option><option value="semaine" ${s.targetMode === 'semaine' ? 'selected' : ''}>Check-in hebdomadaire</option></select></div>
     <div><label>Jour du check-in</label><select data-k="checkinDay">${[0, 1, 2, 3, 4, 5, 6].map(d => `<option value="${d}" ${+s.checkinDay === d ? 'selected' : ''}>${DAYS_FR[d][0].toUpperCase() + DAYS_FR[d].slice(1)}</option>`).join('')}</select></div></div>
@@ -2524,6 +2579,9 @@ function bindRate() {
   r.onchange = () => { if (r.value === v0) return; S.settings.rate = r2(+r.value * refWeight() / 100); save(); render(); toast('Rythme enregistré'); };
 }
 function bindSettings() {
+  if ($('#hcOn')) $('#hcOn').onclick = hcEnable;
+  if ($('#hcNow')) $('#hcNow').onclick = () => hcImport(true);
+  if ($('#hcOff')) $('#hcOff').onclick = () => { S.settings.hcOn = false; save(); render(); };
   bindRate();
   document.querySelectorAll('[data-k]').forEach(el => el.onchange = () => {
     const k = el.dataset.k; S.settings[k] = el.hasAttribute('data-str') ? el.value.trim() : (num(el.value) ?? 0); save();
@@ -2567,9 +2625,10 @@ if (typeof document !== 'undefined' && document.getElementById('main')) {
   if (NATIVE) {
     scheduleReminder(true);
     checkUpdate();
+    hcImport();
     try { const ln = nativeLN(); ln && ln.addListener && ln.addListener('localNotificationActionPerformed', a => { if (a && a.notification && a.notification.id === 7) { tab = 'poids'; cur = today(); render(); } }); } catch (e) {}
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleSync(300); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (NATIVE) hcImport(); scheduleSync(300); } });
   window.addEventListener('online', () => scheduleSync(300));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

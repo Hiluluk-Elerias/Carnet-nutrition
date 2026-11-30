@@ -10,7 +10,11 @@
     ]
   },
   "android": {
-    "backgroundColor": "#14181d",
-    "adjustMarginsForEdgeToEdge": "disable"
+    "backgroundColor": "#14181d"
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "disable"
+    }
   }
 }
