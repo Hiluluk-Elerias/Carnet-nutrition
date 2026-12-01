@@ -276,6 +276,15 @@ const OFF_FIELDS = 'code,product_name,product_name_fr,brands,nutriments,serving_
 // Qualité : Nutri-Score (A à E) et groupe NOVA (1 brut … 4 ultra-transformé), fournis par Open Food Facts
 const NS_COL = { a: '#038141', b: '#85bb2f', c: '#e5b400', d: '#ee8100', e: '#e63e11' };
 const qBadge = f => `${f && NS_COL[f.ns] ? `<span class="ns" style="background:${NS_COL[f.ns]}">${f.ns.toUpperCase()}</span>` : ''}${f && +f.nova === 4 ? '<span class="nova4">ultra-transformé</span>' : ''}`;
+// Choix manuel du classement NOVA (modification d'un aliment) ; un choix manuel remplace l'estimation
+const NOVA_LBL = { 1: 'Brut ou peu transformé', 2: 'Ingrédient culinaire', 3: 'Transformé', 4: 'Ultra-transformé' };
+const novaSelect = v => `<label style="margin-top:10px">Transformation (NOVA)</label><select id="novaSel"><option value="">Non classé</option>${[1, 2, 3, 4].map(n => `<option value="${n}" ${+v === n ? 'selected' : ''}>${n} · ${NOVA_LBL[n]}</option>`).join('')}</select>`;
+function applyNova(entry, orig, name, code) {
+  const el = $('#novaSel'); if (!el) return; const v = +el.value || null;
+  if (v === (+orig || null)) return; // inchangé
+  if (v) entry.nova = v; else delete entry.nova; delete entry.novaEst;
+  const f = S.foods.find(x => (code && x.code === code) || x.name === name); if (f) { if (v) f.nova = v; else delete f.nova; }
+}
 const qMeta = f => ({ ...(f && NS_COL[f.ns] ? { ns: f.ns } : {}), ...(f && f.nova ? { nova: +f.nova } : {}) });
 
 function defaults() {
@@ -1258,6 +1267,7 @@ function openQty(food, editIndex, opts = {}) {
     <div class="grid2" style="margin:10px 0"><div><label>Quantité (g)</label><input id="g" type="number" inputmode="decimal" value="${r1(g0)}"></div><div><label>Repas</label>${mealSelect(e ? e.meal : null)}</div></div>
     <div class="grid2" style="margin:-2px 0 10px">${timeInput(e ? entryTime(e) : defaultTime(pendingMeal || MEALS[defaultMeal()]))}${food.piece ? `<div><label>Nombre (${esc(food.unit || 'pièce')}${/s$/.test(food.unit || '') || /^c\. à/.test(food.unit || '') ? '' : 's'})</label><input id="cnt" type="number" step="1" inputmode="decimal" value="${r1(g0 / food.piece)}"></div>` : '<div></div>'}</div>
     ${food.piece ? `<div class="row wrap" style="margin-bottom:8px">${(food.piece < 15 ? [1, 5, 10, 20] : [1, 2, 3]).map(n => `<button class="btn sm" data-g="${r1(food.piece * n)}">${n} ${esc(food.unit || 'pièce')}${n > 1 && !/s$/.test(food.unit || '') && !/^c\. à/.test(food.unit || '') ? 's' : ''} (${food.piece * n < 10 ? r1(food.piece * n) : r0(food.piece * n)} g)</button>`).join('')}<button class="btn sm" data-g="100">100 g</button></div>` : ''}
+    ${novaSelect(e ? e.nova : food.nova)}
     ${e && e.src === 'photo' ? calibBox() : ''}
     <div id="unitBox" class="xs" style="margin:-4px 0 8px"><a href="#" id="unitEdit" style="color:var(--acc)">${food.piece ? `1 ${esc(food.unit || 'pièce')} = ${r1(food.piece)} g · modifier` : 'Compter à l’unité (définir le poids d’une pièce)'}</a></div>
     ${food.serving && !food.piece ? `<div class="row wrap" style="margin-bottom:8px"><button class="btn sm" data-g="${food.serving}">1 portion (${r0(food.serving)} g)</button><button class="btn sm" data-g="${food.serving * 2}">2 portions</button><button class="btn sm" data-g="100">100 g</button></div>` : ''}
@@ -1303,6 +1313,7 @@ function openQty(food, editIndex, opts = {}) {
     if (ingDraft && !e) { if ($('#keep') && $('#keep').checked) S.foods.push({ id: uid(), name: food.name, code: food.code, per: food.per, serving: food.serving || g }); return addIngredient(entry); }
     if (e) { for (const k of ['src', 'aiG', 'nova', 'novaEst', 'mEst', 'items']) if (e[k] != null && entry[k] == null) entry[k] = e[k];
       if (e.src === 'photo' && calibOn() && Math.abs(g - (e.grams || 0)) > 0.5) { const aiG = e.aiG || e.grams; entry.aiG = aiG; S.aiCalib = (S.aiCalib || []).filter(c => !(c.n === String(food.name).slice(0, 60) && c.ai === Math.round(aiG) && c.d === today())); recordCalib(food.name, aiG, g); } }
+    applyNova(entry, e ? e.nova : food.nova, food.name, food.code);
     if (e) S.days[cur].entries[editIndex] = entry; else day(cur).entries.push(entry);
     if ($('#keep') && $('#keep').checked) S.foods.push({ id: uid(), name: food.name, code: food.code, per: perNow(), serving: food.serving || g });
     save(); closeSheet(); toast(e ? 'Modifié' : 'Ajouté');
@@ -1326,6 +1337,7 @@ function openDish(i) {
     <div class="mute xs">Changer le total ajuste tous les ingrédients en proportion. Tu peux aussi corriger ou retirer un ingrédient (ex. un yaourt pris par erreur sur la photo).</div>
     <div id="dL" style="margin-top:8px"></div>
     <div id="calc" class="card" style="margin-top:8px"></div>
+    ${novaSelect(e.nova)}
     ${e.src === 'photo' ? calibBox() : ''}
     <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="ok">Enregistrer</button><button class="btn danger" id="del">Supprimer</button><button class="btn" id="cancel">Annuler</button></div>`);
   const tot = () => { const t = { kcal: 0, p: 0, c: 0, f: 0, fib: 0 }; let m = null, G = 0;
@@ -1353,6 +1365,7 @@ function openDish(i) {
     const ne = { ...e, name: $('#dN').value.trim() || e.name, meal, time: pickTime(meal), grams: G, per: G ? scale(t, 10000 / G) : null, ...t,
       items: items.map(x => ({ name: x.name, grams: r1(x.g), kcal: r1(val(x, 'kcal')), p: r1(val(x, 'p')), c: r1(val(x, 'c')), f: r1(val(x, 'f')), fib: r2(val(x, 'fib')), ...(x.m && x.g0 > 0 ? { m: mulM(x.m, x.g / x.g0) } : {}) })) };
     if (!t.m) delete ne.m;
+    applyNova(ne, e.nova, ne.name, null);
     if (removed && e.aiG) ne.aiG = r0(G); // l'ingrédient retiré n'était pas dans l'assiette : pas une erreur de poids
     S.days[cur].entries[i] = ne; save(); closeSheet();
   };
@@ -1375,6 +1388,7 @@ function openManual(e0, editIndex, code) {
     <div class="grid5"><div><label>kcal</label><input id="mK" type="number" inputmode="decimal" value="${v.kcal != null ? r0(v.kcal) : ''}"></div><div><label>Prot.</label><input id="mP" type="number" inputmode="decimal" value="${v.p != null ? r1(v.p) : ''}"></div><div><label>Gluc.</label><input id="mC" type="number" inputmode="decimal" value="${v.c != null ? r1(v.c) : ''}"></div><div><label>Lip.</label><input id="mF" type="number" inputmode="decimal" value="${v.f != null ? r1(v.f) : ''}"></div><div><label>Fibres</label><input id="mFib" type="number" inputmode="decimal" value="${v.fib != null ? r1(v.fib) : ''}"></div></div>
     <details id="mMore" ${mv.sug != null || mv.sat != null || mv.na != null ? 'open' : ''} style="margin-top:8px"><summary class="mute" style="font-size:13.5px">Détails : sucres, AG saturés, sel (facultatif)</summary>
       <div class="grid3" style="margin-top:6px"><div><label>Sucres (g)</label><input id="mSug" type="number" inputmode="decimal" value="${mv.sug != null ? r1(mv.sug) : ''}"></div><div><label>AG sat. (g)</label><input id="mSat" type="number" inputmode="decimal" value="${mv.sat != null ? r1(mv.sat) : ''}"></div><div><label>Sel (g)</label><input id="mSel" type="number" inputmode="decimal" value="${mv.na != null ? r2(mv.na * 2.5 / 1000) : ''}"></div></div></details>
+    ${novaSelect(v.nova)}
     <label class="row" style="color:var(--ink);font-size:14px;margin-top:10px"><input type="checkbox" id="mKeep"> Ajouter à mes aliments (nécessite « pour 100 g »)</label>
     <div class="row" style="margin-top:12px"><button class="btn pri" id="ok">${e ? 'Enregistrer' : 'Ajouter'}</button>${e ? '<button class="btn danger" id="del">Supprimer</button>' : ''}<button class="btn" id="cancel">Annuler</button></div>`);
   $('#cancel').onclick = closeSheet;
@@ -1397,6 +1411,8 @@ function openManual(e0, editIndex, code) {
     } else {
       entry = { id: uid(), name, meal: $('#meal').value, time: pickTime($('#meal').value), grams: g, per: g ? scale(vals, 10000 / g) : null, ...vals };
     }
+    if (e) for (const k of ['src', 'nova', 'novaEst', 'mEst']) if (e[k] != null && entry[k] == null) entry[k] = e[k];
+    applyNova(entry, e ? e.nova : v.nova, name, code);
     if (ingDraft && !e) return addIngredient(entry);
     if (e) S.days[cur].entries[editIndex] = entry; else day(cur).entries.push(entry);
     save(); closeSheet(); toast('Ajouté');
