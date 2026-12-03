@@ -323,7 +323,7 @@ function save() { saveLocal(); scheduleSync(); }
 
 /* ===================== Synchronisation GitHub =====================
    Dépôt privé : jours/AAAA-MM.json (un fichier par mois) et profil.json (réglages, mes aliments, import MacroFactor).
-   Fusion jour par jour : un jour modifié ici depuis la dernière synchro gagne, sinon on prend la version du dépôt. */
+   Fusion aliment par aliment : un jour modifié ici est fusionné avec la version du dépôt (ce qui a changé ici l'emporte, champ par champ). */
 const NATIVE = typeof window !== 'undefined' && !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 const CFG_KEY = 'carnet-nutrition-cfg', META_KEY = 'carnet-nutrition-sync';
 const lsj = (k, f) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? f; } catch (e) { return f; } };
@@ -356,6 +356,43 @@ async function ghPut(path, obj, sha, message) {
   return (await r.json()).content.sha;
 }
 const dayUsed = d => d && (d.entries.length || d.weight != null || d.bf != null || d.steps != null || (d.meas && Object.keys(d.meas).length));
+// Fusion à trois voies (base commune, version d'ici, version du dépôt), champ par champ : ce qui a changé ici l'emporte,
+// le reste vient du dépôt. Ainsi un ajout fait ailleurs (autre appareil, estimation automatique) n'est pas écrasé.
+const sameJ = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+function merge3(b, l, r) {
+  if (sameJ(l, b)) return r;
+  if (sameJ(r, b) || sameJ(l, r) || !isObj(l) || !isObj(r)) return l;
+  const bb = isObj(b) ? b : {}, o = {};
+  for (const k of new Set([...Object.keys(l), ...Object.keys(r)])) { const v = merge3(bb[k], l[k], r[k]); if (v !== undefined) o[k] = v; }
+  return o;
+}
+// Aliments rapprochés par identifiant : modifiés des deux côtés → fusion champ par champ ; supprimés ici → supprimés ;
+// supprimés ailleurs sans modification ici → supprimés ; ajoutés d'un côté ou de l'autre → gardés.
+// Quantité changée ici alors que des valeurs ont été complétées ailleurs pour l'ancienne quantité : on les remet à l'échelle
+function mergeEntry(b, l, r) {
+  const o = merge3(b, l, r);
+  if (!b || o === l || o === r || !(l.grams > 0) || !(b.grams > 0) || l.grams === b.grams || r.grams !== b.grams) return o;
+  const f = l.grams / b.grams, sc = v => Math.round(v * f * 1e4) / 1e4, bm = b.m || {}, lm = l.m || {};
+  if (r.fib != null && !sameJ(r.fib, b.fib) && sameJ(l.fib, b.fib)) o.fib = sc(r.fib);
+  if (isObj(r.m) && isObj(o.m)) { o.m = { ...o.m }; for (const k in r.m) if (r.m[k] != null && !sameJ(r.m[k], bm[k]) && sameJ(lm[k], bm[k])) o.m[k] = sc(r.m[k]); }
+  return o;
+}
+const entKey = e => e && e.id != null ? 'id:' + e.id : JSON.stringify(e);
+function mergeEntries(b = [], l = [], r = []) {
+  const map = a => new Map(a.map(e => [entKey(e), e])), B = map(b), L = map(l), R = map(r), out = [];
+  for (const e of l) { const k = entKey(e);
+    if (R.has(k)) out.push(mergeEntry(B.get(k), e, R.get(k)));
+    else if (!B.has(k) || !sameJ(e, B.get(k))) out.push(e); }
+  for (const e of r) { const k = entKey(e); if (!L.has(k) && !B.has(k)) out.push(e); }
+  return out;
+}
+function mergeDay(b, l, r) {
+  const E = { entries: [] }, bb = b || E, ll = l || E, rr = r || E;
+  const o = { ...merge3({ ...bb, entries: 0 }, { ...ll, entries: 0 }, { ...rr, entries: 0 }) };
+  o.entries = mergeEntries(bb.entries || [], ll.entries || [], rr.entries || []);
+  return o;
+}
 function localMonth(m) { const o = {}; for (const [k, d] of Object.entries(S.days)) if (k.startsWith(m) && dayUsed(d)) o[k] = d; return o; }
 function profil() { const { apiKey, ...settings } = S.settings; return { version: 1, settings, foods: S.foods, recipes: S.recipes, meals: S.meals, mf: S.mf, aiUsage: S.aiUsage || {}, checkins: S.checkins || [], microCache: S.microCache || {}, pieces: S.pieces || {}, supps: S.supps || [], aiCalib: S.aiCalib || [] }; }
 let syncTimer = null, syncing = false, syncAgain = false;
@@ -377,7 +414,8 @@ async function syncMonth(path, remoteSha) {
     const merged = {};
     for (const k of new Set([...Object.keys(loc), ...Object.keys(remote), ...Object.keys(base)])) {
       const l = loc[k] ? JSON.stringify(loc[k]) : 'null';
-      const v = l !== (base[k] ?? 'null') ? loc[k] : remote[k];
+      // Jour inchangé ici : version du dépôt ; modifié ici : fusion aliment par aliment avec celle du dépôt
+      const v = l === (base[k] ?? 'null') ? remote[k] : sha ? mergeDay(base[k] ? JSON.parse(base[k]) : null, loc[k], remote[k]) : loc[k];
       if (dayUsed(v)) merged[k] = v;
     }
     const sorted = Object.fromEntries(Object.keys(merged).sort().map(k => [k, merged[k]]));
@@ -404,7 +442,7 @@ async function syncProfil(remoteSha) {
     // Fusion champ par champ : on n'envoie que ce qui a changé ici, le reste vient du dépôt (modifié ailleurs)
     if (remoteSha && remoteSha !== META.sha[path]) {
       const g = await ghGet(path), r = (g && g.json) || {}, b = JSON.parse(base || '{}'), same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
-      if (g) { sha = g.sha; for (const k of Object.keys(r)) if (k !== 'settings' && same(out[k], b[k]) && !same(r[k], b[k])) out[k] = r[k];
+      if (g) { sha = g.sha; for (const k of Object.keys(r)) if (k !== 'settings') { if (isObj(out[k]) && isObj(r[k])) out[k] = merge3(b[k], out[k], r[k]); else if (same(out[k], b[k]) && !same(r[k], b[k])) out[k] = r[k]; }
         const ls = out.settings || {}, bs = b.settings || {}, rs = r.settings || {}; for (const k of Object.keys(rs)) if (same(ls[k], bs[k])) ls[k] = rs[k];
         S.settings = { ...S.settings, ...ls }; for (const k of ['foods', 'mf', 'recipes', 'meals', 'aiUsage', 'checkins', 'microCache', 'pieces', 'supps', 'aiCalib']) if (out[k] !== undefined) S[k] = out[k]; saveLocal(); }
     }
