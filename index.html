@@ -2249,7 +2249,9 @@ function renderBilan() {
 
   // Conseils : règles simples et générales
   const tips = [];
-  if (st.n < 5) tips.push(['📝', `Seulement ${st.n} jour${st.n > 1 ? 's' : ''} saisi${st.n > 1 ? 's' : ''} cette semaine : l’estimation de la dépense est plus fiable avec au moins 5 jours complets.`]);
+  // Jours oubliés parmi les jours déjà terminés (la semaine en cours n'en compte que quelques-uns : ce n'est pas un oubli)
+  const ended = days.filter(k => k < today()).length, missed = ended - st.n;
+  if (missed > 0) tips.push(['📝', `${missed} jour${missed > 1 ? 's' : ''} sans saisie cette semaine (sur ${ended} terminé${ended > 1 ? 's' : ''}) : l’estimation de la dépense est plus fiable avec au moins 5 jours complets par semaine.`]);
   if (st.n) {
     if (pkg < 1.6) tips.push(['🥚', `Protéines : ${r1(pkg)} g/kg en moyenne. En recomposition avec de l’escalade et du renfo, vise plutôt 1,6 à 2,2 g/kg, soit environ ${r0(1.6 * kg)} à ${r0(2.2 * kg)} g par jour, réparties sur 3 à 4 repas.`]);
     else tips.push(['💪', `Protéines : ${r1(pkg)} g/kg, dans la bonne zone pour garder et construire du muscle.`]);
