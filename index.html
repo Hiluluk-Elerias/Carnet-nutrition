@@ -1981,28 +1981,47 @@ function bfTrend(dates) {
   dates.forEach(k => { const i = scaleIdx(k); if (i !== sc) { t = null; sc = i; } const v = S.days[k] && S.days[k].bf; if (v != null) t = t == null ? +v : t + 0.15 * (+v - t); out.push(t); });
   return out;
 }
+// Graphiques : plus hauts, plus de repères, et touche/clic pour lire les valeurs d'un jour
+const CHARTS = {}; let chartN = 0;
 function chart(dates, sets, unit = '', marks = []) {
-  const W = 600, H = 210, L = 44, R = 8, T = 8, B = 22;
+  const W = 600, H = 300, L = 46, R = 8, T = 10, B = 24;
   const ys = sets.flatMap(s => s.v.filter(v => v != null));
   if (!ys.length || dates.length < 2) return '<p class="mute">Pas encore assez de données.</p>';
   let lo = Math.min(...ys), hi = Math.max(...ys); if (hi - lo < 1) { hi += .5; lo -= .5; }
   const pad = (hi - lo) * .08; lo -= pad; hi += pad;
   const X = i => L + (W - L - R) * i / (dates.length - 1), Y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
   let g = '';
-  for (let j = 0; j <= 3; j++) { const v = lo + (hi - lo) * j / 3; g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" style="stroke:var(--line);stroke-dasharray:3 4"/><text x="${L - 4}" y="${Y(v) + 4}" text-anchor="end">${hi - lo > 50 ? r0(v) : r1(v)}${unit}</text>`; }
-  [0, Math.floor((dates.length - 1) / 2), dates.length - 1].forEach(i => { g += `<text x="${X(i)}" y="${H - 5}" text-anchor="${i === 0 ? 'start' : i === dates.length - 1 ? 'end' : 'middle'}">${dates[i].slice(8, 10)}/${dates[i].slice(5, 7)}</text>`; });
-  for (const m of marks) { const x = X(m.i), right = x > W * 0.7; g += `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${T}" y2="${H - B}" style="stroke:var(--mute);stroke-width:1.4;stroke-dasharray:3 3"/><text x="${(right ? x - 4 : x + 4).toFixed(1)}" y="${T + 11}" text-anchor="${right ? 'end' : 'start'}">${esc(m.label)}</text>`; }
+  for (let j = 0; j <= 5; j++) { const v = lo + (hi - lo) * j / 5; g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" style="stroke:var(--line);stroke-dasharray:3 4"/><text x="${L - 4}" y="${Y(v) + 4}" text-anchor="end">${hi - lo > 50 ? r0(v) : r1(v)}${unit}</text>`; }
+  const nl = Math.min(dates.length, dates.length <= 8 ? dates.length : 5), lab = [...new Set([...Array(nl)].map((_, j) => Math.round((dates.length - 1) * j / (nl - 1))))];
+  lab.forEach(i => { g += `<text x="${X(i)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === dates.length - 1 ? 'end' : 'middle'}">${dates[i].slice(8, 10)}/${dates[i].slice(5, 7)}</text>`; });
+  for (const m of marks) { const x = X(m.i), right = x > W * 0.7; g += `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${T}" y2="${H - B}" style="stroke:var(--mute);stroke-width:1.4;stroke-dasharray:3 3"/><text x="${(right ? x - 4 : x + 4).toFixed(1)}" y="${T + 11}" text-anchor="${right ? 'end' : 'start'}" style="fill:var(--mute);font-size:11px">${esc(m.label)}</text>`; }
+  const bw = Math.max(1.5, Math.min(18, (W - L - R) / dates.length * 0.6));
   for (const s of sets) {
-    if (s.dots) { s.v.forEach((v, i) => { if (v != null) g += `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.2" style="fill:${s.color};opacity:.55"/>`; }); continue; }
+    if (s.bars) { s.v.forEach((v, i) => { if (v != null && v > 0) { const y = Y(v); g += `<rect x="${(X(i) - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, H - B - y).toFixed(1)}" rx="1.5" style="fill:${s.color};opacity:.45"/>`; } }); continue; }
+    if (s.dots) { s.v.forEach((v, i) => { if (v != null) g += `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.4" style="fill:${s.color};opacity:.6"/>`; }); continue; }
+    if (s.pts) { let d = '', pen = false; s.v.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1); pen = true; });
+      g += `<path d="${d}" style="fill:none;stroke:${s.color};stroke-width:1.2;opacity:.55"/>`; const r = dates.length > 120 ? 1.8 : dates.length > 40 ? 2.6 : 3.6;
+      s.v.forEach((v, i) => { if (v != null) g += `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${r}" style="fill:${s.color}"/>`; }); continue; }
     let d = '', pen = false;
     s.v.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1); pen = true; });
     if (s.area) { const idx = s.v.map((v, i) => v == null ? null : i).filter(i => i != null); if (idx.length > 1) g += `<path d="${d.replace(/M/g, 'L').replace(/^L/, 'M')} L${X(idx[idx.length - 1]).toFixed(1)} ${H - B} L${X(idx[0]).toFixed(1)} ${H - B}Z" style="fill:${s.color};opacity:.10;stroke:none"/>`; }
-    g += `<path d="${d}" style="fill:none;stroke:${s.color};stroke-width:2.6;stroke-linejoin:round;stroke-linecap:round;${s.dash ? 'stroke-dasharray:5 5' : ''}"/>`;
+    g += `<path d="${d}" style="fill:none;stroke:${s.color};stroke-width:2.6;stroke-linejoin:round;stroke-linecap:round;${s.dash ? 'stroke-dasharray:6 5' : ''}"/>`;
   }
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%">${g}</svg>` + `<div class="legend">${sets.map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('')}</div>`;
+  const id = 'c' + (++chartN); CHARTS[id] = { dates, sets, unit, W, L, R, T, B, H, X };
+  g += `<line class="ccur" x1="0" x2="0" y1="${T}" y2="${H - B}" style="stroke:var(--ink);stroke-width:1;opacity:0"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" data-cid="${id}" style="touch-action:pan-y">${g}</svg><div class="ctip mute xs" id="tip-${id}">Touchez le graphique pour lire les valeurs d’un jour.</div>` + `<div class="legend">${sets.map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('')}</div>`;
 }
+function chartPick(svg, clientX) {
+  const c = CHARTS[svg.dataset.cid]; if (!c) return; const r = svg.getBoundingClientRect(), x = (clientX - r.left) / r.width * c.W;
+  const i = Math.max(0, Math.min(c.dates.length - 1, Math.round((x - c.L) / (c.W - c.L - c.R) * (c.dates.length - 1))));
+  const cur = svg.querySelector('.ccur'), cx = c.X(i).toFixed(1); cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); cur.style.opacity = .5;
+  const d = new Date(c.dates[i] + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+  $('#tip-' + svg.dataset.cid).innerHTML = `<b style="color:var(--ink)">${d}</b> · ` + c.sets.map(s => `<span style="white-space:nowrap"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${s.color};margin-right:3px"></i>${s.name} : <b style="color:var(--ink)">${s.v[i] == null ? '–' : (Math.abs(s.v[i]) >= 50 ? r0(s.v[i]) : String(r1(s.v[i])).replace('.', ',')) + c.unit}</b></span>`).join(' · ');
+}
+document.addEventListener('click', ev => { const svg = ev.target.closest && ev.target.closest('svg[data-cid]'); if (svg) chartPick(svg, ev.clientX); });
+document.addEventListener('pointermove', ev => { if (ev.pointerType !== 'mouse' && !ev.buttons) return; const svg = ev.target.closest && ev.target.closest('svg[data-cid]'); if (svg && (ev.pointerType === 'mouse' || ev.buttons)) chartPick(svg, ev.clientX); });
 let range = 90;
-function rangeBtns() { return `<div class="row" style="margin-bottom:10px">${[30, 90, 180, 365].map(n => `<button class="btn sm ${range === n ? 'pri' : ''}" data-r="${n}">${n} j</button>`).join('')}</div>`; }
+function rangeBtns() { return `<div class="row" style="margin-bottom:10px">${[7, 30, 90, 180, 365].map(n => `<button class="btn sm ${range === n ? 'pri' : ''}" data-r="${n}">${n} j</button>`).join('')}</div>`; }
 function bindRange() { document.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { range = +b.dataset.r; render(); }); }
 
 function lastMeas(k, before) {
@@ -2391,10 +2410,16 @@ function renderDepense() {
   if (ser) {
     const res = run(ser, s), n = ser.dates.length, a = Math.max(0, n - range);
     cmp = compareMF(ser, res);
-    const sets = [{ name: 'Mon algorithme', v: res.exp.slice(a), color: 'var(--acc)', area: true }];
-    if (cmp.n) sets.push({ name: 'MacroFactor', v: cmp.mfv.slice(a), color: 'var(--acc2)', dash: true });
-    sets.push({ name: 'Apport', v: ser.I.slice(a), color: 'var(--mute)', dots: true });
-    h += `<div class="card"><h2>Évolution</h2>${rangeBtns()}${chart(ser.dates.slice(a), sets)}</div>`;
+    // Dépense (métabolisme), objectif autorisé et apports réels, jour par jour
+    const exp = res.exp.slice(a), I = ser.I.slice(a), dts = ser.dates.slice(a);
+    const goal = exp.map(v => v == null ? null : s.goalKcal > 0 ? +s.goalKcal : v + s.rate * s.kcalPerKg / 7);
+    const sets = [{ name: 'Dépense (métabolisme)', v: exp, color: 'var(--acc)', area: true }, { name: 'Objectif autorisé', v: goal, color: 'var(--c)', dash: true }, { name: 'Mangé', v: I, color: 'var(--acc2)', pts: true }];
+    const ok = dts.map((_, i) => I[i] != null && exp[i] != null ? i : null).filter(i => i != null), avg = f => ok.length ? ok.reduce((t, i) => t + f(i), 0) / ok.length : 0;
+    const mI = avg(i => I[i]), mE = avg(i => exp[i]), mG = avg(i => goal[i]);
+    h += `<div class="card"><h2>Dépense, objectif et apports</h2>${rangeBtns()}${chart(dts, sets)}
+      ${ok.length ? `<div class="grid3" style="margin-top:10px;text-align:center"><div><div class="mute xs">Mangé (moy.)</div><b>${r0(mI)}</b></div><div><div class="mute xs">Objectif (moy.)</div><b>${r0(mG)}</b></div><div><div class="mute xs">Dépense (moy.)</div><b>${r0(mE)}</b></div></div>
+      <p class="mute xs" style="margin:8px 0 0">Sur ${ok.length} jour${ok.length > 1 ? 's' : ''} saisi${ok.length > 1 ? 's' : ''} : ${mI - mG > 0 ? '+' : ''}${r0(mI - mG)} kcal/jour par rapport à l’objectif, bilan ${mI - mE > 0 ? '+' : ''}${r0(mI - mE)} kcal/jour par rapport à la dépense (≈ ${mI - mE > 0 ? '+' : ''}${String(r2((mI - mE) * 7 / s.kcalPerKg)).replace('.', ',')} kg/semaine).</p>` : ''}</div>`;
+    if (cmp.n) h += `<div class="card"><h2>Comparaison avec MacroFactor</h2>${chart(dts, [{ name: 'Mon algorithme', v: exp, color: 'var(--acc)' }, { name: 'MacroFactor', v: cmp.mfv.slice(a), color: 'var(--acc2)', dash: true }])}</div>`;
   }
   const mfDays = Object.keys(S.mf).length;
   h += `<div class="card"><h2>Comparer avec MacroFactor</h2>
