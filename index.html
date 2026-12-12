@@ -1311,9 +1311,11 @@ function openQty(food, editIndex, opts = {}) {
     ${food.serving && !food.piece ? `<div class="row wrap" style="margin-bottom:8px"><button class="btn sm" data-g="${food.serving}">1 portion (${r0(food.serving)} g)</button><button class="btn sm" data-g="${food.serving * 2}">2 portions</button><button class="btn sm" data-g="100">100 g</button></div>` : ''}
     <div id="calc" class="card"></div>
     ${isMine ? '' : `<label class="row" style="color:var(--ink);font-size:14px"><input type="checkbox" id="keep"> Ajouter à mes aliments</label>`}
+    ${e ? microPhotoBtn() : ''}
     <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="ok">${e ? 'Enregistrer' : 'Ajouter'}</button>${canPlate ? '<button class="btn" id="toPlate">+ Assiette</button>' : ''}${e ? '<button class="btn danger" id="del">Supprimer</button>' : ''}<button class="btn" id="cancel">Annuler</button></div>`);
   const perNow = () => { const fv = $('#fibIn') ? num($('#fibIn').value) : null; const P0 = withMicros(food.per, food.name); return fv != null ? { ...P0, fib: fv } : P0; };
   if ($('#fibIn')) $('#fibIn').oninput = () => upd();
+  if (e) bindMicroPhoto(editIndex);
   // Plat issu de la photo IA : détail des ingrédients ajusté au poids saisi
   const ingTxt = g => { if (!e || !e.items || !e.items.length) return ''; const S0 = e.items.reduce((s, x) => s + (+x.grams || 0), 0), k = S0 > 0 ? g / S0 : 1;
     return `<details style="margin-top:6px"><summary class="mute xs">Détail des ingrédients (${e.items.length})</summary>${e.items.map(x => `<div class="row xs" style="justify-content:space-between"><span>${esc(x.name)}</span><span class="mute">${r0(x.grams * k)} g · ${r0(x.kcal * k)} kcal</span></div>`).join('')}</details>`; };
@@ -1377,6 +1379,7 @@ function openDish(i) {
     <div id="calc" class="card" style="margin-top:8px"></div>
     ${novaSelect(e.nova)}
     ${e.src === 'photo' ? calibBox() : ''}
+    ${microPhotoBtn()}
     <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="ok">Enregistrer</button><button class="btn danger" id="del">Supprimer</button><button class="btn" id="cancel">Annuler</button></div>`);
   const tot = () => { const t = { kcal: 0, p: 0, c: 0, f: 0, fib: 0 }; let m = null, G = 0;
     for (const x of items) { for (const kk in t) t[kk] += val(x, kk); if (x.m && x.g0 > 0) m = addM(m, mulM(x.m, x.g / x.g0)); G += x.g; }
@@ -1391,7 +1394,7 @@ function openDish(i) {
     document.querySelectorAll('[data-ig]').forEach(inp => inp.onchange = () => { items[+inp.dataset.ig].g = num(inp.value) || 0; draw(); });
     document.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { items.splice(+b.dataset.rm, 1); removed = true; draw(); });
   };
-  let removed = false;
+  let removed = false; bindMicroPhoto(i);
   $('#dT').onchange = () => { const G = num($('#dT').value) || 0, s = items.reduce((a, x) => a + x.g, 0); if (G > 0 && s > 0) items.forEach(x => x.g = x.g * G / s); draw(); };
   draw();
   $('#cancel').onclick = closeSheet;
@@ -1407,6 +1410,59 @@ function openDish(i) {
     if (removed && e.aiG) ne.aiG = r0(G); // l'ingrédient retiré n'était pas dans l'assiette : pas une erreur de poids
     S.days[cur].entries[i] = ne; save(); closeSheet();
   };
+}
+// Photo déjà prise (galerie) : compléter fibres, micronutriments et NOVA d'un aliment déjà saisi, sans toucher aux quantités ni aux calories
+const microPhotoBtn = () => `<button class="btn" id="mPh" style="width:100%;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:8px">${IC.photo.replace('<svg', '<svg width="20" height="20"')} Micronutriments d’après une photo</button><div id="mPhMsg" class="mute xs" style="margin-top:4px">Choisis une photo déjà prise de ce repas : quantités et calories ne changent pas.</div>`;
+function bindMicroPhoto(i) {
+  const b = $('#mPh'); if (!b) return;
+  b.onclick = () => {
+    if (!S.settings.apiKey) return toast('Ajoute ta clé API dans Réglages → Photo IA');
+    const f = document.createElement('input'); f.type = 'file'; f.accept = 'image/*'; f.style.display = 'none'; document.body.appendChild(f);
+    f.onchange = async () => { const file = f.files[0]; f.remove(); if (!file) return;
+      b.disabled = true; $('#mPhMsg').textContent = 'Analyse de la photo…';
+      try { const n = await microFromPhoto(i, await resizeImage(file)); save(); closeSheet(); render(); toast(`Micronutriments estimés d’après la photo${n > 1 ? ` (${n} ingrédients)` : ''}`, 3500); }
+      catch (err) { console.log('micros photo', err); b.disabled = false; $('#mPhMsg').textContent = 'Estimation impossible : ' + (err.message || err); } };
+    f.click();
+  };
+}
+async function microFromPhoto(i, data) {
+  const e = S.days[cur].entries[i], dish = !!(e.items && e.items.length);
+  const ing = dish ? e.items : [{ name: e.name, grams: e.grams, kcal: e.kcal }];
+  const prompt = `Tu es nutritionniste. Voici la photo d’un repas que j’ai DÉJÀ enregistré. Les quantités sont fixées, ne les discute pas.
+Sers-toi de la photo pour identifier précisément chaque aliment (type de pain, de fromage, sauce, cuisson, garniture…), puis donne ses valeurs POUR 100 g (table Ciqual si possible).
+Aliments, dans cet ordre :
+${ing.map(x => `- ${x.name}${x.grams > 0 ? ` (${r0(x.grams)} g)` : x.kcal > 0 ? ` (${r0(x.kcal)} kcal)` : ''}`).join('\n')}
+${AI_NOVA} Un plat fait maison n’est jamais NOVA 4.
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour, une ligne par aliment dans le même ordre : {"ingredients":[{"nom":"…","kcal":0,"fibres":0,"nova":1,"micro":${AI_MICRO}}]}`;
+  const o = cutJSON(await askAI([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: prompt }]), '{', '}');
+  const res = Array.isArray(o.ingredients) ? o.ingredients : Array.isArray(o) ? o : [];
+  if (!res.length) throw new Error('aucun aliment reconnu');
+  const byName = new Map(res.map(v => [norm(v.nom || ''), v]));
+  // valeurs réelles (étiquette, Open Food Facts) gardées ; les estimations précédentes sont remplacées
+  const merge = (old, nw, est) => !old || est ? nw : { ...nw, ...old };
+  const detailed = dish && e.items.some(x => x.m || x.fib != null), ek = +e.kcal || 1, fibKnown = !fibUnknown(e);
+  let n = 0;
+  ing.forEach((x, j) => {
+    const v = byName.get(norm(x.name)) || res[j]; if (!v) return;
+    const m100 = aiMicros(v.micro || v), g = x.grams > 0 ? +x.grams : num(v.kcal) > 0 && x.kcal > 0 ? x.kcal / num(v.kcal) * 100 : null;
+    if (!g) return;
+    if (dish) {
+      if (m100) x.m = merge(x.m, mulM(m100, g / 100), e.mEst || !detailed);
+      if (x.fib == null) x.fib = r2(!detailed && fibKnown ? (+e.fib || 0) * (+x.kcal || 0) / ek : (num(v.fibres) || 0) * g / 100);
+    } else {
+      if (m100) e.m = merge(e.m, mulM(m100, g / 100), e.mEst);
+      if (!fibKnown && num(v.fibres) != null) { e.fib = r2(num(v.fibres) * g / 100); if (e.per) e.per = { ...e.per, fib: num(v.fibres) }; }
+    }
+    n++;
+  });
+  if (!n) throw new Error('réponse de l’IA incomplète, réessaie');
+  if (dish) { let m = null, fib = 0; for (const x of e.items) { if (x.m) m = addM(m, x.m); fib += +x.fib || 0; } if (m) e.m = m; e.fib = r2(fib); }
+  delete e.fibUnknown; e.mEst = true;
+  if (e.per && e.grams > 0) e.per = { ...e.per, fib: e.per.fib != null ? e.per.fib : r2(e.fib * 100 / e.grams), ...(e.m ? { m: mulM(e.m, 100 / e.grams) } : {}) };
+  const nv = num(res[0] && res[0].nova);
+  if (e.nova == null && !dish && nv >= 1 && nv <= 4) { e.nova = nv; e.novaEst = true; }
+  if (e.nova == null && dish) { const ns = res.map(v => num(v.nova)).filter(x => x >= 1 && x <= 4); if (ns.length) { e.nova = Math.max(...ns); e.novaEst = true; } }
+  return n;
 }
 function openEdit(i) {
   const e = S.days[cur].entries[i];
@@ -1427,6 +1483,7 @@ function openManual(e0, editIndex, code) {
     <details id="mMore" ${mv.sug != null || mv.sat != null || mv.na != null ? 'open' : ''} style="margin-top:8px"><summary class="mute" style="font-size:13.5px">Détails : sucres, AG saturés, sel (facultatif)</summary>
       <div class="grid3" style="margin-top:6px"><div><label>Sucres (g)</label><input id="mSug" type="number" inputmode="decimal" value="${mv.sug != null ? r1(mv.sug) : ''}"></div><div><label>AG sat. (g)</label><input id="mSat" type="number" inputmode="decimal" value="${mv.sat != null ? r1(mv.sat) : ''}"></div><div><label>Sel (g)</label><input id="mSel" type="number" inputmode="decimal" value="${mv.na != null ? r2(mv.na * 2.5 / 1000) : ''}"></div></div></details>
     ${novaSelect(v.nova)}
+    ${e ? microPhotoBtn() : ''}
     <label class="row" style="color:var(--ink);font-size:14px;margin-top:10px"><input type="checkbox" id="mKeep"> Ajouter à mes aliments (nécessite « pour 100 g »)</label>
     <div class="row" style="margin-top:12px"><button class="btn pri" id="ok">${e ? 'Enregistrer' : 'Ajouter'}</button>${e ? '<button class="btn danger" id="del">Supprimer</button>' : ''}<button class="btn" id="cancel">Annuler</button></div>`);
   $('#cancel').onclick = closeSheet;
@@ -1435,6 +1492,7 @@ function openManual(e0, editIndex, code) {
     const f = $('#fileLabel'); f.value = ''; f.onchange = ev => { if (ev.target.files[0]) readLabel(ev.target.files[0]); }; f.click();
   };
   if (e) $('#del').onclick = () => { S.days[cur].entries.splice(editIndex, 1); save(); closeSheet(); };
+  if (e) bindMicroPhoto(editIndex);
   $('#ok').onclick = () => {
     const name = $('#mName').value.trim() || 'Aliment'; const g = num($('#mG').value);
     const vals = { kcal: num($('#mK').value) || 0, p: num($('#mP').value) || 0, c: num($('#mC').value) || 0, f: num($('#mF').value) || 0, fib: num($('#mFib').value) || 0 };
