@@ -8,6 +8,20 @@ Application web personnelle de suivi alimentaire, dans l'esprit de MacroFactor :
 - import de l'export MacroFactor (totaux journaliers, pesées, dépense, détail des repas) ;
 - fonctionne hors ligne ; existe en version web et en appli Android (APK).
 
+## Photo IA et « Décrire » calés sur la table Ciqual
+
+Comme MacroFactor, l'IA sert surtout à reconnaître les aliments et à estimer les grammes.
+Les valeurs nutritionnelles viennent ensuite de la table Ciqual (`ciqual.json`, 3 479 aliments) :
+
+1. la photo ou la description donne, pour chaque ingrédient, un nom « façon Ciqual » ;
+2. l'appli cherche les entrées proches dans la table et dans « Mes aliments » ;
+3. un second appel à l'IA, texte seul et très court, choisit la bonne entrée, ou aucune ;
+4. valeurs de la table × grammes. L'estimation de l'IA reste au choix sous chaque ingrédient.
+
+`ciqual.json` est tiré de la Table de composition nutritionnelle des aliments Ciqual 2025 de l'Anses
+(Licence Ouverte Etalab 2.0) : énergie, macronutriments, fibres et 15 micronutriments pour 100 g.
+Les valeurs « traces » valent 0 et les valeurs « < x » valent x / 2.
+
 Les données ne sont pas dans ce dépôt public : elles sont enregistrées dans le dépôt privé
 `Carnet-nutrition-data` (`jours/AAAA-MM.json` et `profil.json`) grâce à un jeton GitHub saisi dans l'appli.
 La clé API de la photo IA reste sur chaque appareil et n'est jamais envoyée sur GitHub.

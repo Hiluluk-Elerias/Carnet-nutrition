@@ -199,6 +199,8 @@ tr:last-child td{border-bottom:0}
 .ai-row{display:grid;grid-template-columns:22px 1fr 64px;gap:6px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
 .ai-row .n{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;grid-column:2/4}
 .ai-row input{padding:7px;font-size:13px}
+.ai-row .ref{grid-column:2/4;padding:6px 8px;font-size:12px;border-radius:9px;color:var(--mute);text-overflow:ellipsis}
+.ai-row .ref.on{color:var(--ink)}
 .stat{display:flex;justify-content:space-between;align-items:flex-end}
 </style>
 </head>
@@ -1698,6 +1700,9 @@ function parseAIJSON(txt, a, b) {
 const AI_MK = { sucres: 'sug', ags: 'sat', sodium_mg: 'na', potassium_mg: 'kal', calcium_mg: 'ca', magnesium_mg: 'mgn', fer_mg: 'fe', zinc_mg: 'zn', vitA_ug: 'vA', vitC_mg: 'vC', vitD_ug: 'vD', vitE_mg: 'vE', b9_ug: 'b9', b12_ug: 'b12', omega3_g: 'o3' };
 const AI_MICRO = '{' + Object.keys(AI_MK).map(k => `"${k}":0`).join(',') + '}';
 const AI_ITEM = '{"nom":"…","grammes":0,"kcal":0,"proteines":0,"glucides":0,"lipides":0,"fibres":0,"nova":1,"micro":' + AI_MICRO + '}';
+// Photo et « Décrire » : en plus, un nom « façon Ciqual » pour retrouver l'aliment dans la table
+const AI_ITEM_REF = AI_ITEM.replace('"grammes"', '"ciqual":"…","grammes"');
+const AI_CIQ = '« ciqual » : nom générique de l’aliment tel qu’il serait écrit dans la table Ciqual, avec son état et sa cuisson (ex. « Oeuf au plat, sans matière grasse », « Riz blanc, cuit », « Pomme de terre, rôtie/cuite au four », « Huile d’olive vierge extra »).';
 function aiMicros(o) { if (!o || typeof o !== 'object') return undefined; const m = {}; for (const [a, k] of Object.entries(AI_MK)) { const v = num(o[a]); if (v != null) m[k] = v; } return Object.keys(m).length ? m : undefined; }
 const AI_NOVA = '« nova » = groupe NOVA estimé : 1 brut ou peu transformé, 2 ingrédient culinaire (huile, beurre, sucre), 3 transformé (pain, fromage, conserve), 4 ultra-transformé (biscuits, sodas, plats industriels, sauces toutes prêtes).';
 function needKey(title) {
@@ -1747,9 +1752,13 @@ function openDescribe() {
 Liste chaque aliment séparément. Utilise les quantités indiquées ; sinon estime une portion française standard. Précise si la quantité est crue ou cuite dans le nom quand c’est utile. Donne les valeurs nutritionnelles pour la quantité (table Ciqual si possible).
 ${AI_NOVA}
 « micro » : micronutriments pour la quantité (sucres et AG saturés en g, sodium en mg, etc.).
+${AI_CIQ}
 Donne aussi un nom court au plat (ex. « Pâtes à la saucisse »).
-Réponds UNIQUEMENT avec un objet JSON, sans texte autour : {"plat":"…","ingredients":[${AI_ITEM}]}`;
-      showAiItems(parseAiDish(await askAI([{ type: 'text', text: prompt }])), 'describe');
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour : {"plat":"…","ingredients":[${AI_ITEM_REF}]}`;
+      const dish = parseAiDish(await askAI([{ type: 'text', text: prompt }]));
+      out.innerHTML = '<p class="mute">Recherche des aliments dans la table Ciqual…</p>';
+      await groundItems(dish.items, 'décrit par l’utilisateur : « ' + txt + ' »');
+      showAiItems(dish, 'describe');
     } catch (e) { out.innerHTML = `<p style="color:var(--danger)">Échec : ${esc(e.message)}</p>`; }
   };
   setTimeout(() => $('#desc') && $('#desc').focus(), 50);
@@ -1947,35 +1956,122 @@ async function analysePhoto(file) {
 4. Donne les valeurs nutritionnelles pour ces quantités (table Ciqual si possible ; glucides hors fibres).${hint ? ' Précisions de l’utilisateur : ' + hint : ''}
 5. ${AI_NOVA}
 « micro » : micronutriments pour la quantité (sucres et AG saturés en g, sodium en mg, etc.).
+${AI_CIQ}
 Donne aussi un nom court au plat (ex. « Pâtes à la saucisse »).
-Réponds UNIQUEMENT avec un objet JSON, sans texte autour : {"plat":"…","ingredients":[${AI_ITEM}]}`;
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour : {"plat":"…","ingredients":[${AI_ITEM_REF}]}`;
     const txt = await askAI([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: prompt }]);
-    showAiItems(parseAiDish(txt), 'photo');
+    const dish = parseAiDish(txt);
+    out.innerHTML = '<p class="mute">Recherche des aliments dans la table Ciqual…</p>';
+    await groundItems(dish.items, 'photo' + (hint ? ', précisions : ' + hint : ''));
+    showAiItems(dish, 'photo');
   } catch (e) { out.innerHTML = `<p style="color:var(--danger)">Échec de l’analyse : ${esc(e.message)}</p>`; }
 }
 // Calories cohérentes avec les macros : P×4 + G×4 + L×9 + fibres×2 (l'IA donne parfois des calories et des macros qui ne collent pas)
 const atwater = (p, c, f, fib) => (+p || 0) * 4 + (+c || 0) * 4 + (+f || 0) * 9 + (+fib || 0) * 2;
+const aiKcal = it => { const at = atwater(it.proteines, it.glucides, it.lipides, it.fibres); return at > 0 && Math.abs(at - (+it.kcal || 0)) > Math.max(10, 0.08 * at) ? at : +it.kcal || 0; };
 // Résultat IA : un plat (nom + poids total) avec le détail des ingrédients dépliable.
 // Changer le poids total ajuste tous les ingrédients en proportion (produit en croix).
 function parseAiDish(txt) {
   if (/"ingredients"\s*:/.test(txt)) { const o = cutJSON(txt, '{', '}'); return { plat: o.plat || o.nom || '', items: o.ingredients || [] }; }
   return { plat: '', items: cutJSON(txt, '[', ']') };
 }
+
+/* ---------- Table Ciqual (Anses 2025, Licence Ouverte Etalab 2.0) ----------
+   Comme MacroFactor : l'IA reconnaît les aliments et estime les grammes, mais les valeurs viennent d'une vraie table.
+   1. la photo ou la description donne, pour chaque ingrédient, un nom « façon Ciqual » ;
+   2. l'appli cherche les entrées proches dans ciqual.json (3 479 aliments) et dans « Mes aliments » ;
+   3. un second appel à l'IA, texte seul et très court, choisit la bonne entrée, ou aucune ;
+   4. valeurs de la table × grammes. L'estimation de l'IA reste au choix dans la liste de chaque ingrédient. */
+let CIQ = null, CIQ_P = null;
+const CIQ_STOP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'au', 'aux', 'a', 'en', 'et', 'd', 'l', 'un', 'une', 'sur', 'pour', 'ou', 'g']);
+const ciqToks = s => norm(s).split(' ').filter(w => w && !CIQ_STOP.has(w));
+function loadCiqual() {
+  if (CIQ) return Promise.resolve(CIQ);
+  return CIQ_P || (CIQ_P = fetch('ciqual.json').then(r => { if (!r.ok) throw new Error('table Ciqual indisponible (' + r.status + ')'); return r.json(); }).then(j => {
+    CIQ = j.a.map(([ciq, name, ...v]) => {
+      const o = {}; j.k.forEach((k, i) => { o[k] = v[i]; });
+      const m = {}; for (const k of BASE_MICRO_K) if (o[k] != null) m[k] = o[k];
+      return { name, ciq, per: { kcal: o.kcal, p: o.p, c: o.c, f: o.f, fib: o.fib, ...(Object.keys(m).length ? { m } : {}) }, toks: ciqToks(name) };
+    });
+    return CIQ;
+  }).catch(e => { CIQ_P = null; throw e; }));
+}
+// Mots en commun (pluriels et débuts de mots compris) ; bonus si tous les mots cherchés sont présents, petit malus pour les noms longs
+function tokScore(qt, ft) {
+  let s = 0, all = true;
+  for (const q of qt) {
+    const qs = q.replace(/(s|x)$/, ''); let b = 0;
+    for (const t of ft) {
+      const ts = t.replace(/(s|x)$/, '');
+      const v = t === q || ts === qs ? 3 : (qs.length >= 4 && ts.startsWith(qs)) || (ts.length >= 4 && qs.startsWith(ts)) ? 2 : qs.length >= 5 && t.includes(qs) ? 1 : 0;
+      if (v > b) b = v; if (b === 3) break;
+    }
+    if (!b) all = false; s += b;
+  }
+  return s ? s + (all ? 2 : 0) - 0.1 * ft.length : 0;
+}
+function refCandidates(it, n = 8) {
+  const qs = [it.ciqual, it.nom].filter(Boolean).map(ciqToks).filter(t => t.length); if (!qs.length) return [];
+  const top = (list, k, min) => list.map(f => [f, Math.max(...qs.map(q => tokScore(q, f.toks)))]).filter(x => x[1] >= min).sort((a, b) => b[1] - a[1]).slice(0, k).map(x => x[0]);
+  const mine = top((S.foods || []).filter(f => f.per && f.per.kcal != null).map(f => ({ f, toks: ciqToks(f.name) })), 3, 5);
+  return [...top(CIQ || [], n, 3).map(f => ({ label: f.name, src: 'ciq', ciq: f.ciq, per: f.per })),
+    ...mine.map(({ f }) => ({ label: f.name, src: 'mine', code: f.code, per: withMicros(f.per, f.name) }))];
+}
+function applyRef(it, o) {
+  const k = (num(it.grammes) || 0) / 100, p = o.per;
+  it.kcal = p.kcal * k; it.proteines = (p.p || 0) * k; it.glucides = (p.c || 0) * k; it.lipides = (p.f || 0) * k; it.fibres = (p.fib || 0) * k;
+  it._ref = o.src === 'ai' ? null : o;
+}
+// Ajoute à chaque ingrédient ses entrées candidates (it._opts), applique celle choisie par l'IA (it._sel). Sans réseau ou sans réponse : estimation gardée.
+async function groundItems(items, ctx) {
+  try { await loadCiqual(); } catch (e) { console.log(e.message); return items; }
+  const C = items.map(it => (num(it.grammes) || 0) > 0 ? refCandidates(it) : []);
+  const idx = items.map((_, i) => i).filter(i => C[i].length); if (!idx.length) return items;
+  const fmt = p => `${r0(p.kcal)} kcal, P ${r1(p.p)}, G ${r1(p.c)}, L ${r1(p.f)}`;
+  const list = idx.map((i, n) => {
+    const it = items[i], g = num(it.grammes), k = (num(it.kcal) || 0) * 100 / g;
+    return `Aliment ${n + 1} : ${it.nom}${it.ciqual && norm(it.ciqual) !== norm(it.nom) ? ` (« ${it.ciqual} »)` : ''}, ${r0(g)} g${k > 0 ? `, estimé à ${r0(k)} kcal pour 100 g` : ''}\n`
+      + C[i].map((c, j) => `  ${j + 1}. ${c.src === 'mine' ? '[mes aliments] ' : ''}${c.label} : ${fmt(c.per)}`).join('\n');
+  }).join('\n');
+  const prompt = `Voici les aliments d’un repas (${ctx}). Sous chacun, des entrées candidates de la table Ciqual avec leurs valeurs pour 100 g.
+Pour chaque aliment, donne le numéro de l’entrée qui correspond au même aliment, dans le même état (cru ou cuit) et avec le même mode de cuisson.
+- Les matières grasses de cuisson et les sauces sont déjà comptées à part : pour un aliment préparé à la maison, préfère la version sans matière grasse ajoutée.
+- « [mes aliments] » = produit déjà enregistré par l’utilisateur : choisis-le si c’est manifestement le même produit.
+- Réponds 0 si aucune entrée ne correspond vraiment (autre aliment, ou cuisson qui change nettement les calories, ex. frites maison à l’air fryer et frites surgelées) : l’estimation sera gardée.
+
+${list}
+
+Réponds UNIQUEMENT avec un tableau JSON de ${idx.length} entier${idx.length > 1 ? 's' : ''}, dans l’ordre des aliments.`;
+  let pick = [];
+  try { pick = cutJSON(await askAI([{ type: 'text', text: prompt }], 400), '[', ']'); } catch (e) { console.log('Ciqual : choix impossible', e.message); }
+  idx.forEach((i, n) => {
+    const it = items[i], k = 100 / num(it.grammes), j = Math.round(num(pick[n]) || 0);
+    const ai = { label: 'Estimation de l’IA', src: 'ai', per: { kcal: aiKcal(it) * k, p: (num(it.proteines) || 0) * k, c: (num(it.glucides) || 0) * k, f: (num(it.lipides) || 0) * k, fib: (num(it.fibres) || 0) * k, m: mulM(aiMicros(it.micro), k) } };
+    it._opts = [...C[i], ai];
+    it._sel = j >= 1 && j <= C[i].length ? j - 1 : C[i].length;
+    if (it._sel < C[i].length) applyRef(it, C[i][it._sel]);
+  });
+  return items;
+}
+
 function showAiItems(items, src = 'photo', plat = '') {
   if (!Array.isArray(items)) ({ plat, items } = items);
-  for (const it of items) { const at = atwater(it.proteines, it.glucides, it.lipides, it.fibres); if (at > 0 && Math.abs(at - (+it.kcal || 0)) > Math.max(10, 0.08 * at)) it.kcal = at; }
+  for (const it of items) if (!it._ref) it.kcal = aiKcal(it);
+  const nRef = items.filter(it => it._ref).length;
   const out = $('#aiRes'), multi = items.length > 1;
   const aiTotal = items.reduce((s, it) => s + (num(it.grammes) || 0), 0);
   out.innerHTML = `<div class="card" style="margin:6px 0 8px">
       <label style="margin-top:0">Plat</label><input id="dName" value="${esc(plat || (items[0] && items[0].nom) || 'Repas')}">
       <div class="grid2" style="margin-top:8px;align-items:end"><div><label>Poids total (g)</label><input id="dG" type="number" inputmode="decimal" value="${r0(aiTotal)}"></div><div id="aiTot" style="padding-bottom:10px"></div></div>
       <div class="mute xs" style="margin-top:4px">Pèse ton assiette et corrige le total : tous les ingrédients sont ajustés en proportion.</div>
-      <div class="row wrap" id="aiScale" style="margin-top:8px">${[0.5, 0.75, 1, 1.25, 1.5].map(x => `<button class="btn sm ${x === 1 ? 'pri' : ''}" data-x="${x}">×${String(x).replace('.', ',')}</button>`).join('')}</div></div>
+      <div class="row wrap" id="aiScale" style="margin-top:8px">${[0.5, 0.75, 1, 1.25, 1.5].map(x => `<button class="btn sm ${x === 1 ? 'pri' : ''}" data-x="${x}">×${String(x).replace('.', ',')}</button>`).join('')}</div>
+      ${nRef ? `<div class="mute xs" style="margin-top:8px">${nRef === items.length ? `${nRef > 1 ? 'Tous les ingrédients sont calés' : 'Calé'} sur la table Ciqual (Anses) : seuls les grammes sont estimés.` : `${nRef} ingrédient${nRef > 1 ? 's' : ''} sur ${items.length} calé${nRef > 1 ? 's' : ''} sur la table Ciqual (Anses), le reste garde l’estimation de l’IA.`} Tu peux changer la référence sous chaque ingrédient.</div>` : ''}</div>
     <details id="aiDet" ${multi ? '' : 'open'}><summary style="font-weight:600;padding:6px 0">Détail des ingrédients (${items.length})</summary>
     <label>Modifie si besoin (g · kcal · P · G · L)</label>` + items.map((it, i) => `
     <div class="ai-row" data-i="${i}"><input type="checkbox" checked class="ck"><input class="nm" value="${esc(it.nom)}"><input class="gr" type="number" value="${r0(it.grammes)}">
     <div class="n"><input class="k" type="number" value="${r0(it.kcal)}"><input class="p" type="number" value="${r1(it.proteines)}"><input class="c" type="number" value="${r1(it.glucides)}"><input class="f" type="number" value="${r1(it.lipides)}"></div>
-    <input type="hidden" class="fb" value="${r1(it.fibres)}"><input type="hidden" class="mi" value="${esc(JSON.stringify(aiMicros(it.micro) || null))}" data-g0="${num(it.grammes) || 0}" data-k0="${num(it.kcal) || 0}"><input type="hidden" class="nv" value="${[1, 2, 3, 4].includes(+it.nova) ? +it.nova : ''}"></div>`).join('') + `</details>
+    <input type="hidden" class="fb" value="${r1(it.fibres)}"><input type="hidden" class="mi" value="${esc(JSON.stringify((it._opts ? it._opts[it._sel].per.m : aiMicros(it.micro)) || null))}" data-mg="${it._opts ? 100 : num(it.grammes) || 0}" data-g0="${num(it.grammes) || 0}" data-k0="${num(it.kcal) || 0}"><input type="hidden" class="nv" value="${[1, 2, 3, 4].includes(+it.nova) ? +it.nova : ''}"><input type="hidden" class="cq" value="${it._ref && it._ref.ciq || ''}">
+    ${it._opts ? `<select class="ref${it._ref ? ' on' : ''}" aria-label="Référence nutritionnelle">${it._opts.map((o, j) => `<option value="${j}"${j === it._sel ? ' selected' : ''}>${o.src === 'ciq' ? 'Ciqual · ' : o.src === 'mine' ? 'Mes aliments · ' : ''}${esc(o.label)} (${r0(o.per.kcal)} kcal/100 g)</option>`).join('')}</select>` : ''}</div>`).join('') + `</details>
      ${multi ? `<label class="row" style="color:var(--ink);font-size:14px;margin-top:10px"><input type="checkbox" id="asDish" checked> Enregistrer comme un seul plat (sinon un aliment par ingrédient)</label>` : ''}
      ${src === 'photo' ? calibBox() : ''}
      <div class="row" style="margin-top:10px"><label style="margin:0">Repas</label>${mealSelect(null)}</div>
@@ -1998,6 +2094,13 @@ function showAiItems(items, src = 'photo', plat = '') {
   out.querySelectorAll('.ai-row').forEach(row => {
     const gEl = row.querySelector('.gr'); row._g0 = num(gEl.value) || 0;
     gEl.onchange = () => { const g = num(gEl.value) || 0, g0 = row._g0; if (g0 > 0) for (const c of ['.k', '.p', '.c', '.f', '.fb']) { const el = row.querySelector(c); el.value = r1((num(el.value) || 0) * g / g0); } row._g0 = g; tot(); };
+    const ref = row.querySelector('.ref');
+    if (ref) ref.onchange = () => {
+      const o = items[+row.dataset.i]._opts[+ref.value], k = q(row, '.gr') / 100, set = (c, v, r = r1) => { row.querySelector(c).value = r((v || 0) * k); };
+      set('.k', o.per.kcal, r0); set('.p', o.per.p); set('.c', o.per.c); set('.f', o.per.f); set('.fb', o.per.fib);
+      const mi = row.querySelector('.mi'); mi.value = JSON.stringify(o.per.m || null); mi.dataset.mg = 100;
+      row.querySelector('.cq').value = o.src === 'ciq' ? o.ciq : ''; ref.classList.toggle('on', o.src !== 'ai'); tot();
+    };
     // Une macro corrigée à la main met les calories à jour
     for (const c of ['.p', '.c', '.f']) row.querySelector(c).oninput = () => { row.querySelector('.k').value = r0(atwater(q(row, '.p'), q(row, '.c'), q(row, '.f'), q(row, '.fb'))); tot(); };
   });
@@ -2006,8 +2109,8 @@ function showAiItems(items, src = 'photo', plat = '') {
     const meal = $('#meal').value, list = rows().map(row => {
       const g = q(row, '.gr'), vals = { kcal: q(row, '.k'), p: q(row, '.p'), c: q(row, '.c'), f: q(row, '.f'), fib: q(row, '.fb') };
       const mi = row.querySelector('.mi'); let m0 = null; try { m0 = JSON.parse(mi.value); } catch (e) {}
-      if (m0) { const g0 = +mi.dataset.g0, k0 = +mi.dataset.k0, f = g0 > 0 && g > 0 ? g / g0 : k0 > 0 ? vals.kcal / k0 : 1; vals.m = mulM(m0, f); }
-      return { name: row.querySelector('.nm').value || 'Aliment', g, gAI: +mi.dataset.g0, vals, nova: +row.querySelector('.nv').value || null };
+      if (m0) { const mg = +mi.dataset.mg, k0 = +mi.dataset.k0, f = mg > 0 && g > 0 ? g / mg : k0 > 0 ? vals.kcal / k0 : 1; vals.m = mulM(m0, f); }
+      return { name: row.querySelector('.nm').value || 'Aliment', g, gAI: +mi.dataset.g0, vals, nova: +row.querySelector('.nv').value || null, ciq: +row.querySelector('.cq').value || null };
     });
     if (!list.length) return toast('Rien de sélectionné');
     if ($('#asDish') && $('#asDish').checked && list.length > 1) {
@@ -2018,13 +2121,13 @@ function showAiItems(items, src = 'photo', plat = '') {
       const name = $('#dName').value.trim() || 'Repas';
       if (src === 'photo' && calibOn()) recordCalib(name, GAI, G);
       day(cur).entries.push({ id: uid(), name, meal, time: defaultTime(meal), grams: G, per: G ? scale(t, 10000 / G) : null, ...t, src,
-        items: list.map(x => ({ name: x.name, grams: r1(x.g), kcal: r1(x.vals.kcal), p: r1(x.vals.p), c: r1(x.vals.c), f: r1(x.vals.f), fib: r2(x.vals.fib), ...(x.vals.m ? { m: x.vals.m } : {}) })),
+        items: list.map(x => ({ name: x.name, grams: r1(x.g), kcal: r1(x.vals.kcal), p: r1(x.vals.p), c: r1(x.vals.c), f: r1(x.vals.f), fib: r2(x.vals.fib), ...(x.vals.m ? { m: x.vals.m } : {}), ...(x.ciq ? { ciq: x.ciq } : {}) })),
         ...(src === 'photo' && GAI > 0 ? { aiG: GAI } : {}), ...(nova ? { nova, novaEst: true } : {}) });
       save(); closeSheet(); toast('Plat ajouté'); return;
     }
     for (const x of list) {
       if (src === 'photo' && calibOn()) recordCalib(x.name, x.gAI, x.g);
-      day(cur).entries.push({ id: uid(), name: x.name, meal, time: defaultTime(meal), grams: x.g, per: x.g ? scale(x.vals, 10000 / x.g) : null, ...x.vals, src, ...(src === 'photo' && x.gAI > 0 ? { aiG: x.gAI } : {}), ...(x.nova ? { nova: x.nova, novaEst: true } : {}) });
+      day(cur).entries.push({ id: uid(), name: x.name, meal, time: defaultTime(meal), grams: x.g, per: x.g ? scale(x.vals, 10000 / x.g) : null, ...x.vals, src, ...(src === 'photo' && x.gAI > 0 ? { aiG: x.gAI } : {}), ...(x.nova ? { nova: x.nova, novaEst: true } : {}), ...(x.ciq ? { ciq: x.ciq } : {}) });
     }
     save(); closeSheet(); toast(list.length + ' aliment(s) ajouté(s)');
   };
