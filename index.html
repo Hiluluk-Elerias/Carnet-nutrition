@@ -225,6 +225,7 @@ tr:last-child td{border-bottom:0}
 <input type="file" id="fileJson" accept="application/json,.json" hidden>
 <input type="file" id="fileMF" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/octet-stream" hidden>
 <input type="file" id="filePhoto" accept="image/*" capture="environment" hidden>
+<input type="file" id="fileGal" accept="image/*" hidden>
 <input type="file" id="fileLabel" accept="image/*" capture="environment" hidden>
 
 <script>
@@ -1647,12 +1648,13 @@ function openPhoto() {
     openSheet(`<h3>Photo IA</h3><p>Pour analyser une photo, ajoute une clé API Anthropic dans <b>Réglages</b>. Chaque analyse coûte environ un centime.</p><button class="btn" id="close">Fermer</button>`);
     $('#close').onclick = closeSheet; return;
   }
-  openSheet(`<h3>Photo IA</h3><p class="mute">Prends ton repas en photo. Les quantités sont des estimations : vérifie-les avant d’ajouter.</p>
+  openSheet(`<h3>Photo IA</h3><p class="mute">Prends ton repas en photo ou choisis-en une dans ta galerie. Les quantités sont des estimations : vérifie-les avant d’ajouter.</p>
     <label>Précisions (facultatif)</label><input id="hint" placeholder="ex. 2 œufs, huile d’olive, assiette de 27 cm">
-    <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="take">Prendre / choisir une photo</button><button class="btn" id="toDesc">Décrire en texte</button></div>
+    <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="take">Prendre une photo</button><button class="btn pri" id="gal">Choisir dans la galerie</button><button class="btn" id="toDesc">Décrire en texte</button></div>
     <div id="aiRes" style="margin-top:10px"></div>`);
   $('#toDesc').onclick = openDescribe;
   $('#take').onclick = () => { const f = $('#filePhoto'); f.value = ''; f.click(); };
+  $('#gal').onclick = () => { const f = $('#fileGal'); f.value = ''; f.click(); };
 }
 function resizeImage(file, max = 1024) {
   return new Promise((res, rej) => {
@@ -2770,6 +2772,7 @@ if (typeof document !== 'undefined' && document.getElementById('main')) {
   $('#sheet').onclick = e => { if (e.target.id === 'sheet') { if (sheetMode === 'editor') ingDraft = null; closeSheet(); } };
   $('#sx').onclick = () => { if (sheetMode === 'editor') ingDraft = null; closeSheet(); };
   $('#filePhoto').onchange = e => { if (e.target.files[0]) analysePhoto(e.target.files[0]); };
+  $('#fileGal').onchange = e => { if (e.target.files[0]) analysePhoto(e.target.files[0]); };
   $('#fileMF').onchange = e => { if (e.target.files[0]) importMF(e.target.files[0]).catch(err => toast('Import impossible : ' + err.message, 4000)); };
   $('#fileJson').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
