@@ -1651,7 +1651,8 @@ function openPhoto() {
     $('#close').onclick = closeSheet; return;
   }
   openSheet(`<h3>Photo IA</h3><p class="mute">Prends ton repas en photo ou choisis-en une dans ta galerie. Les quantités sont des estimations : vérifie-les avant d’ajouter.</p>
-    <label>Précisions (facultatif)</label><input id="hint" placeholder="ex. 2 œufs, huile d’olive, assiette de 27 cm">
+    <label>Précisions (facultatif)</label><input id="hint" placeholder="ex. 3 œufs, 220 g de pommes de terre crues, huile d’olive">
+    <div class="mute xs" style="margin-top:4px">Frites ou légumes rôtis maison : donne le poids cru, c’est plus fiable que le poids cuit estimé.</div>
     <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="take">Prendre une photo</button><button class="btn pri" id="gal">Choisir dans la galerie</button><button class="btn" id="toDesc">Décrire en texte</button></div>
     <div id="aiRes" style="margin-top:10px"></div>`);
   $('#toDesc').onclick = openDescribe;
@@ -1953,7 +1954,7 @@ async function analysePhoto(file) {
 1. Identifie chaque composant visible, y compris ce qui est dessous ou mélangé (féculents sous la garniture, sauce, huile).
 2. Estime le poids de chaque composant tel que servi (cuit) d’après la surface qu’il occupe et son épaisseur, en t’aidant de la taille de l’assiette ou du bol (assiette ≈ 26 cm, bol ≈ 15 cm) et des couverts. Ne pars pas d’une portion « type » : une portion de pâtes ou de riz cuits va de 100 g (petite) à 300 g (grande), décide d’après ce que tu vois.${aiCalibText()}
 3. Compte les matières grasses de cuisson et les sauces comme des éléments à part, même si elles se voient peu.
-4. Donne les valeurs nutritionnelles pour ces quantités (table Ciqual si possible ; glucides hors fibres).${hint ? ' Précisions de l’utilisateur : ' + hint : ''}
+4. Donne les valeurs nutritionnelles pour ces quantités (table Ciqual si possible ; glucides hors fibres).${hint ? ' Précisions de l’utilisateur : ' + hint + '\n   Si l’utilisateur donne un poids cru (ex. « 220 g de pommes de terre crues »), garde ce poids et décris l’ingrédient à l’état cru (nom et « ciqual »), au lieu d’estimer le poids cuit.' : ''}
 5. ${AI_NOVA}
 « micro » : micronutriments pour la quantité (sucres et AG saturés en g, sodium en mg, etc.).
 ${AI_CIQ}
@@ -2038,6 +2039,7 @@ Pour chaque aliment, donne le numéro de l’entrée qui correspond au même ali
 - Les matières grasses de cuisson et les sauces sont déjà comptées à part : pour un aliment préparé à la maison, préfère la version sans matière grasse ajoutée.
 - « [mes aliments] » = produit déjà enregistré par l’utilisateur : choisis-le si c’est manifestement le même produit.
 - Réponds 0 si aucune entrée ne correspond vraiment (autre aliment, ou cuisson qui change nettement les calories, ex. frites maison à l’air fryer et frites surgelées) : l’estimation sera gardée.
+- Réponds aussi 0 quand la seule entrée proche n’a pas la même teneur en eau à cause de la cuisson (ex. frites maison au four ou à l’air fryer, plus sèches qu’une pomme de terre cuite au four entière ; légumes rôtis et réduits ; chips maison) et que ses calories pour 100 g s’écartent de plus de 15 % de l’estimation. Si c’est le même aliment avec la même cuisson, garde l’entrée même si l’estimation diffère : c’est l’estimation qui se trompe.
 
 ${list}
 
