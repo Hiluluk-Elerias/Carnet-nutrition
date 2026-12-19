@@ -303,6 +303,8 @@ function defaults() {
       kfW: 0.6,             // Kalman : bruit d'une pesée (eau, transit), en kg
       kfE: 6,               // Kalman : dérive possible de la dépense d'un jour à l'autre, en kcal
       kfF: 0,               // Kalman : bruit de masse non expliqué par les apports, en kg/jour
+      kfC: 0.6,             // Kalman : eau stockée avec le glycogène, en kg pour 100 g de glucides/jour au-dessus de ta moyenne (3 derniers jours)
+      kfScale: 'oui',       // Kalman : estimer le décalage entre deux balances ('oui' / 'non')
       alpha: 0.1,           // ancien modèle : lissage du poids (moyenne mobile exponentielle)
       window: 28,           // ancien modèle : jours utilisés pour estimer la dépense
       smooth: 0.9,          // ancien modèle : lissage de la dépense (0 = aucun)
@@ -598,37 +600,48 @@ function series() {
   const ks = Object.keys(S.days).filter(k => hasIntake(k) || S.days[k].weight != null).sort();
   if (!ks.length) return null;
   const t = today(), end = ks[ks.length - 1] > t ? ks[ks.length - 1] : t;
-  const dates = [], w = [], I = [];
+  const dates = [], w = [], I = [], C = [];
   for (let k = ks[0]; k <= end; k = addDays(k, 1)) {
     dates.push(k);
     const d = S.days[k];
     w.push(d && d.weight != null ? +d.weight : null);
-    I.push(k < t && hasIntake(k) ? totals(k).kcal : null);
+    const tt = k < t && hasIntake(k) ? totals(k) : null;
+    I.push(tt ? tt.kcal : null); C.push(tt ? tt.c : null);
   }
-  return { dates, w, I };
+  return { dates, w, I, C };
 }
-// Filtre de Kalman : on suit deux valeurs à la fois, la masse « réelle » (sans l'eau) et la dépense.
+// Filtre de Kalman : on suit ta masse « réelle » (sans l'eau) et ta dépense, plus un décalage par changement de balance.
 // Chaque jour saisi : masse du lendemain = masse + (apport − dépense) ÷ kcal/kg ; la dépense peut dériver lentement (kfE).
-// Chaque pesée corrige la masse ; l'écart entre la pesée et la masse attendue (eau, transit : kfW) ajuste aussi la dépense.
+// Chaque pesée corrige la masse ; l'écart entre la pesée et la masse attendue ajuste aussi la dépense.
+// Avant la correction, on retire de la pesée l'eau stockée avec le glycogène : kfC kg pour 100 g de glucides par jour
+// au-dessus de ta moyenne, sur les 3 jours précédents. Le reste des variations d'eau et de transit est du bruit (kfW).
 // Un jour non saisi n'apporte rien sur la dépense : seule l'incertitude sur la masse augmente.
-// Renvoie aussi l'incertitude (écart-type) de la dépense, pour afficher une fourchette.
 function kalman(ser, par) {
   const n = ser.dates.length, k = +par.kcalPerKg || 7000, sw2 = Math.max(0.05, +par.kfW || 0.6) ** 2, qE = (+par.kfE || 0) ** 2, qF = (+par.kfF || 0) ** 2;
+  const gam = (+par.kfC || 0) / 100, C = ser.C || [];
+  const chg = par.kfScale === 'non' || par.kfScale === false ? [] : scaleList().slice(1).map(x => x.d);
+  const m = 2 + chg.length;
+  let cs = 0, cn = 0; C.forEach(v => { if (v != null) { cs += v; cn++; } }); const mc = cn ? cs / cn : 0;
   const exp = new Array(n).fill(null), sd = new Array(n).fill(null), mass = new Array(n).fill(null);
-  const w0 = ser.w.find(v => v != null);
-  let F = w0 != null ? +w0 : 70, E = +(par.initialTDEE || S.settings.initialTDEE), P00 = 0.25, P01 = 0, P11 = 150 * 150;
+  const w0 = ser.w.find(v => v != null), x = new Array(m).fill(0), P = [...Array(m)].map(() => new Array(m).fill(0));
+  x[0] = w0 != null ? +w0 : 70; x[1] = +(par.initialTDEE || S.settings.initialTDEE); P[0][0] = 0.25; P[1][1] = 150 * 150;
+  for (let j = 2; j < m; j++) P[j][j] = 0.4 * 0.4; // décalage inconnu entre balances : ± 0,4 kg au départ
   for (let i = 0; i < n; i++) {
     const w = ser.w[i];
     if (w != null) { // correction par la pesée du matin
-      const den = P00 + sw2, K0 = P00 / den, K1 = P01 / den, r = w - F;
-      F += K0 * r; E += K1 * r;
-      const n00 = (1 - K0) * P00, n01 = (1 - K0) * P01, n11 = P11 - K1 * P01; P00 = n00; P01 = n01; P11 = n11;
+      const H = [1, 0, ...chg.map(d => ser.dates[i] >= d ? 1 : 0)];
+      let cw = 0; if (gam) { let s = 0, c = 0; for (let j = Math.max(0, i - 3); j < i; j++) if (C[j] != null) { s += C[j]; c++; } if (c) cw = gam * (s / c - mc); }
+      const PH = P.map(r => r.reduce((t, v, j) => t + v * H[j], 0)), den = PH.reduce((t, v, j) => t + v * H[j], 0) + sw2;
+      const r = w - cw - x.reduce((t, v, j) => t + v * H[j], 0), K = PH.map(v => v / den);
+      for (let a = 0; a < m; a++) { x[a] += K[a] * r; for (let b = 0; b < m; b++) P[a][b] -= K[a] * PH[b]; }
     }
-    exp[i] = E; sd[i] = Math.sqrt(Math.max(0, P11)); mass[i] = F;
+    exp[i] = x[1]; sd[i] = Math.sqrt(Math.max(0, P[1][1])); mass[i] = x[0];
     if (ser.I[i] != null) { // prévision du lendemain avec l'apport du jour
-      const a = -1 / k; F += (ser.I[i] - E) / k;
-      const n00 = P00 + 2 * a * P01 + a * a * P11, n01 = P01 + a * P11; P00 = n00 + qF; P01 = n01; P11 += qE;
-    } else { P00 += 0.15 * 0.15; P11 += qE; }
+      const a = -1 / k; x[0] += (ser.I[i] - x[1]) / k;
+      for (let b = 0; b < m; b++) P[0][b] += a * P[1][b];
+      for (let b = 0; b < m; b++) P[b][0] += a * P[b][1];
+      P[0][0] += qF; P[1][1] += qE;
+    } else { P[0][0] += 0.15 * 0.15; P[1][1] += qE; }
   }
   return { exp, sd, mass };
 }
@@ -764,7 +777,7 @@ function optimize() {
   const cur = backtest(ser, run(ser, S.settings).exp, k); if (!cur) return null;
   let best = null;
   const test = par => { const r = backtest(ser, run(ser, par).exp, k); if (r && (!best || r.score < best.score)) best = { ...par, ...r }; };
-  for (const kfW of [0.35, 0.45, 0.6, 0.8]) for (const kfE of [4, 6, 8, 10, 15, 20]) for (const kfF of [0, 0.03, 0.06]) test({ ...base, algo: 'kalman', kfW, kfE, kfF });
+  for (const kfW of [0.35, 0.45, 0.6, 0.8]) for (const kfE of [4, 6, 8, 10, 15, 20]) for (const kfF of [0, 0.03, 0.06]) for (const kfC of [0, 0.3, 0.6, 0.9]) test({ ...base, algo: 'kalman', kfScale: S.settings.kfScale, kfW, kfE, kfF, kfC });
   for (const alpha of [0.05, 0.1, 0.15, 0.2, 0.25]) for (const window of [14, 21, 28, 35]) for (const smooth of [0, 0.5, 0.7, 0.8, 0.9, 0.95]) test({ ...base, algo: 'ema', alpha, window, smooth });
   // Un gain de moins de 3 % (ou 5 kcal) relève du hasard sur quelques mois de données : on garde les réglages actuels.
   const keep = !best || best.score > cur.score - Math.max(5, cur.score * 0.03);
@@ -2660,15 +2673,18 @@ function renderDepense() {
   const kf = s.algo === 'kalman';
   h += `</div><div class="card"><h2>Réglages de l’algorithme</h2>
     <label>Modèle</label><select data-k="algo" data-str><option value="kalman" ${kf ? 'selected' : ''}>Filtre de Kalman (recommandé)</option><option value="ema" ${kf ? '' : 'selected'}>Moyenne mobile (ancien modèle)</option></select>
-    <p class="mute xs" style="margin:6px 0 10px">${kf ? 'Suit à la fois ta masse et ta dépense. Les variations d’eau sont traitées comme du bruit et les jours non saisis ne faussent pas la dépense.' : 'Compare l’apport moyen à la variation du poids lissé sur une fenêtre de jours, puis lisse la dépense obtenue.'}</p>
+    <p class="mute xs" style="margin:6px 0 10px">${kf ? 'Suit à la fois ta masse et ta dépense. Il retire des pesées l’eau stockée avec les glucides et le décalage entre deux balances ; le reste des variations d’eau est traité comme du bruit, et les jours non saisis ne faussent pas la dépense.' : 'Compare l’apport moyen à la variation du poids lissé sur une fenêtre de jours, puis lisse la dépense obtenue.'}</p>
     <div class="grid2">${kf ? `
     <div><label>Bruit d’une pesée (kg)</label><input type="number" step="0.05" data-k="kfW" value="${s.kfW}"></div>
     <div><label>Dérive de la dépense (kcal/j)</label><input type="number" step="1" data-k="kfE" value="${s.kfE}"></div>
-    <div><label>Bruit de masse (kg/j)</label><input type="number" step="0.01" data-k="kfF" value="${s.kfF}"></div>` : `
+    <div><label>Bruit de masse (kg/j)</label><input type="number" step="0.01" data-k="kfF" value="${s.kfF}"></div>
+    <div><label>Eau des glucides</label><input type="number" step="0.1" data-k="kfC" value="${s.kfC}"></div>
+    ${scaleList().length > 1 ? `<div><label>Changement de balance</label><select data-k="kfScale" data-str><option value="oui" ${s.kfScale !== 'non' ? 'selected' : ''}>Corriger</option><option value="non" ${s.kfScale === 'non' ? 'selected' : ''}>Ignorer</option></select></div>` : ''}` : `
     <div><label>Lissage du poids (α)</label><input type="number" step="0.025" data-k="alpha" value="${s.alpha}"></div>
     <div><label>Fenêtre (jours)</label><input type="number" step="1" data-k="window" value="${s.window}"></div>
     <div><label>Lissage dépense (0–0,95)</label><input type="number" step="0.05" data-k="smooth" value="${s.smooth}"></div>`}
     <div><label>kcal par kg</label><input type="number" step="100" data-k="kcalPerKg" value="${s.kcalPerKg}"></div></div>
+    ${kf ? `<p class="mute xs" style="margin:10px 0 0">Eau des glucides : kg d’eau retenus pour 100 g de glucides par jour au-dessus de ta moyenne.</p>` : ''}
     <p class="mute xs" style="margin:10px 0 0">L’optimiseur teste les deux modèles sur ton historique : à chaque date, la dépense estimée explique-t-elle l’évolution de ton poids des 3 à 4 semaines suivantes, avec ce que tu as mangé ? Il garde les réglages qui se trompent le moins.</p>
     <div class="row" style="margin-top:8px"><button class="btn" id="opt">Optimiser sur mon poids</button></div><div id="optRes" class="mute" style="margin-top:6px"></div></div>`;
   $('#main').innerHTML = h;
@@ -2679,7 +2695,7 @@ function renderDepense() {
     setTimeout(() => {
       const o = optimize(); if (!o || !o.best) return $('#optRes').textContent = 'Pas encore assez d’historique (environ 2 mois de repas et de pesées).';
       if (o.keep) return $('#optRes').innerHTML = `Tes réglages actuels sont déjà parmi les meilleurs : erreur moyenne de prévision <b>${r0(o.cur.score)} kcal/jour</b> (meilleure combinaison testée : ${r0(o.best.score)}). Je n’ai rien changé.`;
-      const b = o.best, pick = ['algo', 'kfW', 'kfE', 'kfF', 'alpha', 'window', 'smooth'].reduce((m, k) => (b[k] !== undefined ? (m[k] = b[k], m) : m), {});
+      const b = o.best, pick = ['algo', 'kfW', 'kfE', 'kfF', 'kfC', 'alpha', 'window', 'smooth'].reduce((m, k) => (b[k] !== undefined ? (m[k] = b[k], m) : m), {});
       Object.assign(S.settings, pick); save(); render();
       $('#optRes').innerHTML = `Erreur moyenne de prévision : <b>${r0(b.score)} kcal/jour</b> (avant : ${r0(o.cur.score)}), sur ${b.n} dates testées. Modèle retenu : ${b.algo === 'kalman' ? 'filtre de Kalman' : 'moyenne mobile'}.`;
       toast(`Réglages optimisés : ${r0(o.cur.score)} → ${r0(b.score)} kcal/jour d’erreur`, 4000);
