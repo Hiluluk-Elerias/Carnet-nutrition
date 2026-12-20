@@ -225,6 +225,7 @@ tr:last-child td{border-bottom:0}
 <div class="sheet" id="sheet"><div class="sheetbox"><button class="sx" id="sx" aria-label="Fermer">×</button><button class="pchip" id="pchip" aria-label="Voir l’assiette"></button><div id="sheetIn"></div></div></div>
 <div class="toast" id="toast"></div>
 <input type="file" id="fileJson" accept="application/json,.json" hidden>
+<input type="file" id="fileMFd" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/octet-stream" hidden>
 <input type="file" id="fileMF" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/octet-stream" hidden>
 <input type="file" id="filePhoto" accept="image/*" capture="environment" hidden>
 <input type="file" id="fileGal" accept="image/*" hidden>
@@ -1107,6 +1108,7 @@ function renderJournal() {
   if ($('#doUpd')) $('#doUpd').onclick = doUpdate;
   if ($('#doCk')) $('#doCk').onclick = () => { doCheckin(); toast('Check-in validé : objectifs mis à jour pour la semaine'); render(); };
   if ($('#alGo')) $('#alGo').onclick = () => { tab = 'nutri'; render(); window.scrollTo(0, 0); };
+  if ($('#snMeas')) $('#snMeas').onclick = () => { S.settings.measSnooze = addDays(today(), 1); save(); scheduleReminder(true); render(); toast('Rappel reporté à demain matin'); };
   if ($('#goMeas')) $('#goMeas').onclick = () => { tab = 'poids'; cur = today(); render(); setTimeout(() => { const el = document.getElementById('measCard'); if (el) el.scrollIntoView({ behavior: 'smooth' }); }, 50); };
   const toggle = id => { if (!selMode) { selMode = true; sel = new Set(); } sel.has(id) ? sel.delete(id) : sel.add(id); if (!sel.size) return exitSel(); render(); };
   document.querySelectorAll('#main .entry').forEach(el => {
@@ -1126,10 +1128,12 @@ function openAdd(meal) {
   const yKcal = yItems.reduce((s, e) => s + (+e.kcal || 0), 0);
   openSheet(`<h3>Ajouter${pendingHour ? ' · ' + (+pendingHour.slice(0, 2)) + ' h' : meal ? ' · ' + esc(meal) : ''}</h3>
     <div class="tiles t3"><button class="tile" id="tS">${IC.search}Rechercher</button><button class="tile" id="tB">${IC.scan}Scanner</button><button class="tile" id="tR">${IC.recipe}Recettes</button><button class="tile" id="tD">${IC.describe}Décrire</button><button class="tile" id="tP">${IC.photo}Photo IA</button><button class="tile" id="tM">${IC.manual}Manuel</button></div>
+    <button class="chip" id="tMF" style="margin-top:8px">⇩ Importer la journée MacroFactor</button>
     ${yItems.length ? `<button class="chip" id="yday">↺ Comme hier · ${r0(yKcal)} kcal</button>` : ''}
     ${S.meals.length ? `<label style="margin-top:18px">Repas habituels</label><div id="hab">${S.meals.map((m, i) => `<div class="it irow" data-i="${i}"><span class="fi">⭐</span><div><div style="font-weight:600;font-size:14.5px">${esc(m.name)}</div><div class="mute">${m.items.length} aliment${m.items.length > 1 ? 's' : ''} · ${r0(m.items.reduce((s, e) => s + (+e.kcal || 0), 0))} kcal</div></div></div>`).join('')}</div>` : ''}
     ${rec.length ? `<label style="margin-top:18px">Récents</label><div id="rec">${rec.map((f, i) => foodItem(f, i, 'rec')).join('')}</div>` : ''}`);
   $('#tS').onclick = () => openSearch(); $('#tB').onclick = openScan; $('#tP').onclick = openPhoto; $('#tM').onclick = () => openManual(); $('#tR').onclick = openRecipes; $('#tD').onclick = openDescribe;
+  $('#tMF').onclick = () => { const f = $('#fileMFd'); f.value = ''; f.click(); };
   if ($('#yday')) $('#yday').onclick = () => { addEntries(yItems, meal); closeSheet(); toast('Repas d’hier ajouté'); };
   document.querySelectorAll('#hab .it').forEach(el => el.onclick = () => { addEntries(S.meals[+el.dataset.i].items, pendingMeal || MEALS[defaultMeal()]); closeSheet(); toast('Repas ajouté'); });
   document.querySelectorAll('#rec .it').forEach(el => el.onclick = () => openQty(rec[+el.dataset.i]));
@@ -2558,6 +2562,10 @@ function renderBilan() {
 /* ---------- Rappel des mensurations ---------- */
 function reminderDue() {
   const md = +S.settings.measDay; if (md < 0 || cur !== today()) return false;
+  // Report exceptionnel : rappel décalé à une date précise (ex. lendemain matin)
+  const sn = S.settings.measSnooze;
+  if (sn && sn > today()) return false;
+  if (sn === today()) { const last = lastMeasDate(); return !last || last < today(); }
   const now = new Date(), dow = now.getDay();
   // Jour du rappel (après l'heure choisie) ou le lendemain, s'il n'y a pas de mensurations depuis 5 jours
   const [hh, mm] = String(S.settings.measTime || '09:00').split(':').map(Number);
@@ -2622,20 +2630,23 @@ function hcCard() {
 }
 function reminderCard() {
   if (!reminderDue()) return '';
-  return `<div class="card remind"><div style="font-weight:700">C’est le jour des mensurations</div><div class="mute xs" style="margin:2px 0 8px">Tour de taille, hanches, bras… en 2 minutes, avant le petit-déjeuner.</div><button class="btn pri sm" id="goMeas">Les saisir</button></div>`;
+  return `<div class="card remind"><div style="font-weight:700">C’est le jour des mensurations</div><div class="mute xs" style="margin:2px 0 8px">Tour de taille, hanches, bras… en 2 minutes, avant le petit-déjeuner.</div><div class="row wrap"><button class="btn pri sm" id="goMeas">Les saisir</button>${S.settings.measSnooze === today() ? '' : '<button class="btn sm" id="snMeas">Demain matin</button>'}</div></div>`;
 }
 function nativeLN() { if (!NATIVE) return null; try { return (window.Capacitor.Plugins && window.Capacitor.Plugins.LocalNotifications) || window.Capacitor.registerPlugin('LocalNotifications'); } catch (e) { return null; } }
 let REM = { status: '' };
 async function scheduleReminder(ask = false) {
   const ln = nativeLN(); if (!ln) return;
   try {
-    await ln.cancel({ notifications: [{ id: 7 }] });
+    await ln.cancel({ notifications: [{ id: 7 }, { id: 8 }] });
     const md = +S.settings.measDay;
     if (md < 0) { REM.status = 'Rappel désactivé'; return; }
+    const sn = S.settings.measSnooze, [h0, m0] = String(S.settings.measTime || '09:00').split(':').map(Number);
     await ln.createChannel({ id: 'rappels', name: 'Rappels', description: 'Rappel hebdomadaire des mensurations', importance: 4, visibility: 1 });
     let p = await ln.checkPermissions(); if (p.display !== 'granted' && ask) p = await ln.requestPermissions();
     if (p.display !== 'granted') { REM.status = 'Notifications non autorisées'; return; }
     const [hh, mm] = String(S.settings.measTime || '09:00').split(':').map(Number);
+    // Rappel ponctuel du report (une seule fois, à l'heure habituelle)
+    if (sn && sn >= today()) { const at = new Date(sn + 'T00:00:00'); at.setHours(h0, m0, 0, 0); if (at > new Date()) await ln.schedule({ notifications: [{ id: 8, title: 'Mensurations', body: 'Rappel reporté : c’est le moment de prendre tes mensurations.', channelId: 'rappels', schedule: { at, allowWhileIdle: true } }] }); }
     await ln.schedule({ notifications: [{ id: 7, title: 'Mensurations', body: 'C’est le moment de prendre tes mensurations de la semaine.', channelId: 'rappels', schedule: { on: { weekday: md + 1, hour: hh, minute: mm }, allowWhileIdle: true } }] });
     REM.status = `Rappel programmé le ${DAYS_FR[md]} à ${String(hh).padStart(2, '0')}h${String(mm).padStart(2, '0')}`;
   } catch (e) { REM.status = 'Rappel impossible : ' + ((e && e.message) || e); }
@@ -2753,6 +2764,41 @@ function mfFoodLog(wb) {
     return byDay;
   }
   return null;
+}
+// Import d'une journée MacroFactor (export détaillé des repas) : on choisit les aliments à reprendre, sans écraser ce qui est déjà saisi
+const mfKey = (k, e) => [k, e.time || '', norm(e.name), r0(e.kcal)].join('|');
+async function openMFDay(file) {
+  if (!window.XLSX) return toast('Lecteur Excel non chargé (connexion ?)');
+  const log = mfFoodLog(XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true }));
+  const days = log ? Object.keys(log).sort() : [];
+  if (!days.length) return toast('Aucun aliment trouvé : utilise l’export détaillé des repas de MacroFactor', 4500);
+  let k = log[cur] ? cur : days[days.length - 1];
+  const draw = () => {
+    const have = (S.days[k] && S.days[k].entries) || [], keys = new Set(have.map(e => e.mfKey).filter(Boolean)), names = new Set(have.map(e => norm(e.name)));
+    const list = log[k].map(e => ({ e, done: keys.has(mfKey(k, e)), dup: names.has(norm(e.name)) }));
+    openSheet(`<h3>Journée MacroFactor</h3>
+      ${days.length > 1 ? `<label>Jour</label><select id="mfD">${days.map(d => `<option value="${d}"${d === k ? ' selected' : ''}>${fmtDate(d)}</option>`).join('')}</select>` : `<div class="mute">${fmtDate(k)}</div>`}
+      <p class="mute xs" style="margin:8px 0">Décoche les photos IA et ce que tu as déjà saisi ici. Les aliments déjà importés ou portant le même nom qu’un aliment du jour sont décochés d’office.</p>
+      <div class="row wrap" style="margin-bottom:6px"><button class="btn sm" id="mfAll">Tout cocher</button><button class="btn sm" id="mfNone">Tout décocher</button></div>
+      <div id="mfL">${list.map((x, i) => `<label class="row" style="color:var(--ink);font-size:14px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line)"><input type="checkbox" data-mi="${i}" ${x.done || x.dup ? '' : 'checked'} ${x.done ? 'disabled' : ''} style="margin-top:3px">
+        <span style="flex:1">${esc(x.e.name)}<span class="mute xs" style="display:block">${esc(x.e.time || x.e.meal)}${x.e.grams ? ' · ' + r0(x.e.grams) + ' g' : ''} · ${r0(x.e.kcal)} kcal · P ${r0(x.e.p)} L ${r0(x.e.f)} G ${r0(x.e.c)}${x.done ? ' · <b>déjà importé</b>' : x.dup ? ' · même nom déjà saisi' : ''}</span></span></label>`).join('')}</div>
+      <div id="mfT" class="card" style="margin-top:8px"></div>
+      <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="mfOk">Importer</button><button class="btn" id="cancel">Annuler</button></div>`);
+    const boxes = () => [...document.querySelectorAll('[data-mi]')].filter(b => b.checked && !b.disabled);
+    const tot = () => { const t = boxes().reduce((a, b) => { const e = list[+b.dataset.mi].e; a.k += +e.kcal || 0; a.n++; return a; }, { k: 0, n: 0 }); $('#mfT').innerHTML = `<b>${t.n} aliment${t.n > 1 ? 's' : ''}</b> · ${r0(t.k)} kcal`; };
+    document.querySelectorAll('[data-mi]').forEach(b => b.onchange = tot); tot();
+    $('#mfAll').onclick = () => { document.querySelectorAll('[data-mi]').forEach(b => { if (!b.disabled) b.checked = true; }); tot(); };
+    $('#mfNone').onclick = () => { document.querySelectorAll('[data-mi]').forEach(b => b.checked = false); tot(); };
+    if ($('#mfD')) $('#mfD').onchange = () => { k = $('#mfD').value; draw(); };
+    $('#cancel').onclick = closeSheet;
+    $('#mfOk').onclick = () => {
+      const sel = boxes().map(b => list[+b.dataset.mi].e); if (!sel.length) return toast('Rien de coché');
+      const d = day(k); d.entries = d.entries.filter(e => e.meal !== 'Import'); // l'ancien total « Import MacroFactor » ferait doublon
+      for (const e of sel) d.entries.push({ ...e, id: uid(), mfKey: mfKey(k, e) });
+      save(); closeSheet(); if (k !== cur) { cur = k; } render(); toast(`${sel.length} aliment${sel.length > 1 ? 's' : ''} importé${sel.length > 1 ? 's' : ''} de MacroFactor`);
+    };
+  };
+  draw();
 }
 async function importMF(file) {
   if (!window.XLSX) return toast('Lecteur Excel non chargé (connexion ?)');
@@ -2968,6 +3014,7 @@ if (typeof document !== 'undefined' && document.getElementById('main')) {
   $('#sx').onclick = () => { if (sheetMode === 'editor') ingDraft = null; closeSheet(); };
   $('#filePhoto').onchange = e => { if (e.target.files[0]) analysePhoto(e.target.files[0]); };
   $('#fileGal').onchange = e => { if (e.target.files[0]) analysePhoto(e.target.files[0]); };
+  $('#fileMFd').onchange = e => { if (e.target.files[0]) openMFDay(e.target.files[0]).catch(err => toast('Import impossible : ' + err.message, 4000)); };
   $('#fileMF').onchange = e => { if (e.target.files[0]) importMF(e.target.files[0]).catch(err => toast('Import impossible : ' + err.message, 4000)); };
   $('#fileJson').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -2976,12 +3023,12 @@ if (typeof document !== 'undefined' && document.getElementById('main')) {
   };
   render();
   setSync(CFG.token ? '' : '', CFG.token ? '' : 'Sur cet appareil seulement');
-  if (CFG.token) sync();
+  if (CFG.token) Promise.resolve(sync()).then(() => { if (NATIVE) scheduleReminder(); }).catch(() => {});
   if (NATIVE) {
     scheduleReminder(true);
     checkUpdate();
     hcImport();
-    try { const ln = nativeLN(); ln && ln.addListener && ln.addListener('localNotificationActionPerformed', a => { if (a && a.notification && a.notification.id === 7) { tab = 'poids'; cur = today(); render(); } }); } catch (e) {}
+    try { const ln = nativeLN(); ln && ln.addListener && ln.addListener('localNotificationActionPerformed', a => { if (a && a.notification && (a.notification.id === 7 || a.notification.id === 8)) { tab = 'poids'; cur = today(); render(); } }); } catch (e) {}
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (NATIVE) hcImport(); scheduleSync(300); } });
   window.addEventListener('online', () => scheduleSync(300));
