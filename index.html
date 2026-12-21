@@ -2775,13 +2775,19 @@ async function openMFDay(file) {
   let k = log[cur] ? cur : days[days.length - 1];
   const draw = () => {
     const have = (S.days[k] && S.days[k].entries) || [], keys = new Set(have.map(e => e.mfKey).filter(Boolean)), names = new Set(have.map(e => norm(e.name)));
-    const list = log[k].map(e => ({ e, done: keys.has(mfKey(k, e)), dup: names.has(norm(e.name)) }));
+    // Ressemblance : même nom, ou un mot significatif commun avec un aliment déjà saisi à moins de 2 h (ex. « Quinoa and Vegetable Stew » / « Quinoa à la ratatouille »)
+    const STOP = new Set(['avec', 'sans', 'sauce', 'fresh', 'cooked', 'with', 'frais', 'fraiche', 'nature', 'serving', 'portion', 'pour', 'dans', 'and', 'bio', 'carrefour']);
+    const words = n => new Set(norm(n).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !STOP.has(w)));
+    const hm = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
+    const mine = have.filter(e => !e.mfKey).map(e => ({ e, w: words(e.name), t: hm(entryTime(e)) }));
+    const like = x => { const w = words(x.name), t = hm(x.time); return mine.find(o => [...w].some(v => o.w.has(v)) && (t == null || o.t == null || Math.abs(t - o.t) <= 120)); };
+    const list = log[k].map(e => { const sim = names.has(norm(e.name)) ? null : like(e); return { e, done: keys.has(mfKey(k, e)), dup: names.has(norm(e.name)) || !!sim, sim: sim && sim.e.name }; });
     openSheet(`<h3>Journée MacroFactor</h3>
       ${days.length > 1 ? `<label>Jour</label><select id="mfD">${days.map(d => `<option value="${d}"${d === k ? ' selected' : ''}>${fmtDate(d)}</option>`).join('')}</select>` : `<div class="mute">${fmtDate(k)}</div>`}
       <p class="mute xs" style="margin:8px 0">Décoche les photos IA et ce que tu as déjà saisi ici. Les aliments déjà importés ou portant le même nom qu’un aliment du jour sont décochés d’office.</p>
       <div class="row wrap" style="margin-bottom:6px"><button class="btn sm" id="mfAll">Tout cocher</button><button class="btn sm" id="mfNone">Tout décocher</button></div>
       <div id="mfL">${list.map((x, i) => `<label class="row" style="color:var(--ink);font-size:14px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line)"><input type="checkbox" data-mi="${i}" ${x.done || x.dup ? '' : 'checked'} ${x.done ? 'disabled' : ''} style="margin-top:3px">
-        <span style="flex:1">${esc(x.e.name)}<span class="mute xs" style="display:block">${esc(x.e.time || x.e.meal)}${x.e.grams ? ' · ' + r0(x.e.grams) + ' g' : ''} · ${r0(x.e.kcal)} kcal · P ${r0(x.e.p)} L ${r0(x.e.f)} G ${r0(x.e.c)}${x.done ? ' · <b>déjà importé</b>' : x.dup ? ' · même nom déjà saisi' : ''}</span></span></label>`).join('')}</div>
+        <span style="flex:1">${esc(x.e.name)}<span class="mute xs" style="display:block">${esc(x.e.time || x.e.meal)}${x.e.grams ? ' · ' + r0(x.e.grams) + ' g' : ''} · ${r0(x.e.kcal)} kcal · P ${r0(x.e.p)} L ${r0(x.e.f)} G ${r0(x.e.c)}${x.done ? ' · <b>déjà importé</b>' : x.sim ? ' · ressemble à « ' + esc(x.sim) + ' »' : x.dup ? ' · même nom déjà saisi' : ''}</span></span></label>`).join('')}</div>
       <div id="mfT" class="card" style="margin-top:8px"></div>
       <div class="row wrap" style="margin-top:10px"><button class="btn pri" id="mfOk">Importer</button><button class="btn" id="cancel">Annuler</button></div>`);
     const boxes = () => [...document.querySelectorAll('[data-mi]')].filter(b => b.checked && !b.disabled);
