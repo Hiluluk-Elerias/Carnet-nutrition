@@ -148,8 +148,10 @@ label{font-size:12px;font-weight:500;color:var(--mute);display:block;margin-bott
 .chips{display:flex;gap:7px;font-size:11.5px;font-weight:600;justify-content:flex-end;margin-top:2px}
 .wcard2{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:12px 16px}
 .pill-in.sm{width:104px}.pill-in.sm input{font-size:16px;padding-left:8px}
-.meas{display:grid;grid-template-columns:1fr 92px;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.meas{display:grid;grid-template-columns:1fr 92px 48px;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
 .meas input{padding:8px;text-align:right}
+.meas .mok{border:0;border-radius:12px;min-height:44px;padding:0;background:var(--card2);color:var(--mute);font-weight:700;font-size:14px}
+.meas .mok.on{background:color-mix(in srgb,var(--acc) 14%,transparent);color:var(--acc);font-size:18px}
 .remind{border-left:4px solid var(--acc)}
 .mh-tot{display:flex;align-items:baseline;gap:8px;font-size:13px;color:var(--mute);font-weight:500}
 .mh-tot b{color:var(--ink);font-size:14px}
@@ -485,7 +487,7 @@ async function sync() {
     META.lastSync = Date.now(); META.error = '';
     saveLocal(); saveMeta();
     setSync('ok', 'Synchronisé à ' + new Date(META.lastSync).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
-    if (typeof document !== 'undefined' && tab !== 'reglages') render();
+    if (typeof document !== 'undefined' && tab !== 'reglages') autoRender();
   } catch (e) {
     META.error = e.message; saveMeta();
     setSync('err', e instanceof GhError ? e.message : 'Réseau indisponible, nouvel essai plus tard');
@@ -2294,6 +2296,53 @@ function lastMeas(k, before) {
 }
 function lastMeasDate() { const ks = Object.keys(S.days).filter(d => S.days[d].meas && Object.keys(S.days[d].meas).length).sort(); return ks.length ? ks[ks.length - 1] : null; }
 let measSel = 'taille';
+/* Saisie des mensurations : chaque frappe est gardée sur le téléphone, OK (ou quitter le champ) envoie vers GitHub.
+   Rien n'est perdu si l'écran s'éteint ou si l'appli est fermée en cours de route. */
+const measOk = (m, on) => `<button class="mok ${on ? 'on' : ''}" data-mok="${m.k}" aria-label="${m.l} : ${on ? 'enregistré' : 'valider'}">${on ? '✓' : 'OK'}</button>`;
+function setMeas(k, key, v) {
+  const dd = day(k), o = { ...(dd.meas || {}) };
+  if (v == null) delete o[key]; else o[key] = v;
+  if (Object.keys(o).length) dd.meas = o; else delete dd.meas;
+}
+function bindMeas(k) {
+  document.querySelectorAll('[data-meas]').forEach(el => {
+    const key = el.dataset.meas, m = MEAS.find(x => x.k === key), ok = document.querySelector(`[data-mok="${key}"]`);
+    const mark = on => { ok.classList.toggle('on', on); ok.textContent = on ? '✓' : 'OK'; ok.setAttribute('aria-label', `${m.l} : ${on ? 'enregistré' : 'valider'}`); };
+    // Saisie incomplète (« 80, ») : le navigateur renvoie une valeur vide, on garde la dernière valeur lisible
+    el.oninput = () => { mark(false); if (el.validity && el.validity.badInput) return; setMeas(k, key, num(el.value)); saveLocal(); };
+    el.onchange = () => { mark(el.value !== ''); save(); $('#bodyAna').innerHTML = bodyAnalysisCard(); };
+    el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } };
+    el.onblur = () => { mark(el.value !== ''); setTimeout(() => { if (renderLate && !measTyping()) { renderLate = false; if (tab === 'poids') render(); } }, 400); };
+    // Champ vide : OK ouvre la saisie ; sinon il valide et ferme le clavier
+    ok.onclick = () => { if (el.value === '') el.focus(); else { el.blur(); mark(true); toast(`${m.l} : enregistré`, 1500); } };
+  });
+  keepAwake.watch($('#measCard'));
+}
+// Une synchronisation ne doit pas réafficher l'écran (et fermer le clavier) pendant la saisie d'une mensuration : on attend la fin
+let renderLate = false;
+const measTyping = () => { const a = document.activeElement; return !!(a && a.dataset && a.dataset.meas); };
+function autoRender() { if (measTyping()) renderLate = true; else render(); }
+/* Écran maintenu allumé tant que la carte des mensurations est visible, au plus 10 min sans toucher l'écran.
+   Android retire le verrou quand l'appli passe en arrière-plan : on le redemande au retour. */
+const keepAwake = {
+  lock: null, asking: false, seen: false, io: null, timer: null, until: 0,
+  wanted() { return this.seen && tab === 'poids' && document.visibilityState === 'visible' && Date.now() < this.until; },
+  touch() { this.until = Date.now() + 10 * 60e3; clearTimeout(this.timer); this.timer = setTimeout(() => this.update(), 10 * 60e3 + 50); this.update(); },
+  watch(el) {
+    if (!('wakeLock' in navigator) || !('IntersectionObserver' in window)) return;
+    if (this.io) this.io.disconnect();
+    this.io = new IntersectionObserver(es => { const v = es[es.length - 1].isIntersecting; if (v && !this.seen) { this.seen = true; this.touch(); } else { this.seen = v; this.update(); } });
+    this.io.observe(el);
+  },
+  async update() {
+    if (!this.wanted()) { const l = this.lock; this.lock = null; if (l) l.release().catch(() => {}); return; }
+    if (this.lock || this.asking) return;
+    this.asking = true;
+    try { const l = await navigator.wakeLock.request('screen'); this.lock = l; l.addEventListener('release', () => { if (this.lock === l) this.lock = null; }); } catch (e) {}
+    this.asking = false;
+    if (this.lock && !this.wanted()) this.update();
+  }
+};
 function renderPoids() {
   const ser = series(); const d = S.days[cur];
   let h = weekStrip() + `<div class="card"><h2>Pesée · ${fmtDate(cur)}</h2>
@@ -2325,10 +2374,9 @@ function renderPoids() {
   }
   // Mensurations
   const dm = (d && d.meas) || {};
-  h += `<div class="card" id="measCard"><h2>Mensurations · ${fmtDate(cur)}</h2><p class="mute xs" style="margin-top:-4px">En cm, le matin, côté droit pour bras et jambes. Laisse vide ce que tu ne mesures pas.</p>
-    ${MEAS.map(m => { const lm = lastMeas(m.k, addDays(cur, -1)); return `<div class="meas"><div><div style="font-weight:600;font-size:14px">${m.l}</div><div class="mute xs">${lm ? 'Dernière : ' + r1(lm.v) + ' cm (' + fmtDate(lm.date).toLowerCase() + ')' : '—'}</div></div><input type="number" step="0.1" inputmode="decimal" data-meas="${m.k}" value="${dm[m.k] != null ? dm[m.k] : ''}" placeholder="${lm ? r1(lm.v) : 'cm'}"></div>`; }).join('')}
-    <button class="btn pri" id="measSave" style="margin-top:10px">Enregistrer les mensurations</button></div>`;
-  h += bodyAnalysisCard();
+  h += `<div class="card" id="measCard"><h2>Mensurations · ${fmtDate(cur)}</h2><p class="mute xs" style="margin-top:-4px">En cm, le matin, côté droit pour bras et jambes. Laisse vide ce que tu ne mesures pas. Chaque valeur est enregistrée dès que tu la tapes, et l’écran reste allumé ici.</p>
+    ${MEAS.map(m => { const lm = lastMeas(m.k, addDays(cur, -1)); return `<div class="meas"><div><div style="font-weight:600;font-size:14px">${m.l}</div><div class="mute xs">${lm ? 'Dernière : ' + r1(lm.v) + ' cm (' + fmtDate(lm.date).toLowerCase() + ')' : '—'}</div></div><input type="number" step="0.1" inputmode="decimal" enterkeyhint="done" data-meas="${m.k}" aria-label="${m.l} (cm)" value="${dm[m.k] != null ? dm[m.k] : ''}" placeholder="${lm ? r1(lm.v) : 'cm'}">${measOk(m, dm[m.k] != null)}</div>`; }).join('')}</div>`;
+  h += `<div id="bodyAna">${bodyAnalysisCard()}</div>`;
   $('#main').innerHTML = h;
   $('#wSave').onclick = () => { const dd = day(cur); for (const [k, src, id] of [['weight', 'wSrc', '#wIn2'], ['bf', 'bfSrc', '#bfIn2'], ['steps', 'stSrc', '#stIn2']]) { const v = num($(id).value); if (v !== dd[k]) delete dd[src]; dd[k] = v; } save(); toast('Enregistré'); render(); };
   if ($('#scaleBtn')) $('#scaleBtn').onclick = () => {
@@ -2337,11 +2385,7 @@ function renderPoids() {
     if (!L.length) { const first = Object.keys(S.days).filter(k => S.days[k].bf != null && k < cur).sort()[0]; const old = first && (prompt('Nom de la balance utilisée avant (facultatif) :') || '').trim(); if (old) L.push({ d: first, name: old }); }
     L.push({ d: cur, name: name.slice(0, 40) }); S.settings.scales = L; save(); toast('Changement de balance enregistré'); render();
   };
-  $('#measSave').onclick = () => {
-    const o = {}; document.querySelectorAll('[data-meas]').forEach(el => { const v = num(el.value); if (v != null) o[el.dataset.meas] = v; });
-    const dd = day(cur); if (Object.keys(o).length) dd.meas = o; else delete dd.meas;
-    save(); toast(Object.keys(o).length ? 'Mensurations enregistrées' : 'Mensurations effacées'); render();
-  };
+  bindMeas(cur);
   bindRange(); bindWeek();
 }
 
@@ -2625,7 +2669,7 @@ async function hcImport(manual) {
       }
     } catch (e) {}
     S.settings.hcLast = Date.now(); save();
-    if (nW || nB || nS) render();
+    if (nW || nB || nS) autoRender();
     if (manual) toast(nW || nB || nS ? `Importé : ${nW} pesée(s), ${nB} masse(s) grasse(s), ${nS} jour(s) de pas` : 'Déjà à jour');
   } catch (e) { if (manual) toast('Health Connect : ' + (e.message || e), 4000); }
   finally { hcBusy = false; }
@@ -3055,7 +3099,9 @@ if (typeof document !== 'undefined' && document.getElementById('main')) {
     hcImport();
     try { const ln = nativeLN(); ln && ln.addListener && ln.addListener('localNotificationActionPerformed', a => { if (a && a.notification && (a.notification.id === 7 || a.notification.id === 8)) { tab = 'poids'; cur = today(); render(); } }); } catch (e) {}
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (NATIVE) hcImport(); scheduleSync(300); } });
+  document.addEventListener('pointerdown', () => { if (keepAwake.seen) keepAwake.touch(); }, { passive: true });
+  document.addEventListener('input', () => { if (keepAwake.seen) keepAwake.touch(); });
+  document.addEventListener('visibilitychange', () => { if (keepAwake.seen) keepAwake.touch(); if (document.visibilityState === 'visible') { if (NATIVE) hcImport(); scheduleSync(300); } });
   window.addEventListener('online', () => scheduleSync(300));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
