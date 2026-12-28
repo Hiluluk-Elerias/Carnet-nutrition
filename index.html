@@ -325,7 +325,7 @@ function defaults() {
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    if (s) { const d = defaults(); s.settings = { ...d.settings, ...s.settings }; s.days = s.days || {}; s.foods = s.foods || []; s.mf = s.mf || {}; s.recipes = s.recipes || []; s.meals = s.meals || []; s.aiUsage = s.aiUsage || {}; s.checkins = s.checkins || []; s.microCache = s.microCache || {}; s.pieces = s.pieces || {}; s.supps = s.supps || []; s.aiCalib = s.aiCalib || []; return s; }
+    if (s) { const d = defaults(); s.settings = { ...d.settings, ...s.settings }; s.days = s.days || {}; s.foods = s.foods || []; s.mf = s.mf || {}; s.recipes = s.recipes || []; s.meals = s.meals || []; s.aiUsage = s.aiUsage || {}; s.checkins = s.checkins || []; s.microCache = s.microCache || {}; s.pieces = s.pieces || {}; s.supps = s.supps || []; s.aiCalib = s.aiCalib || []; s.aiCompare = s.aiCompare || []; return s; }
   } catch (e) {}
   return defaults();
 }
@@ -406,7 +406,7 @@ function mergeDay(b, l, r) {
   return o;
 }
 function localMonth(m) { const o = {}; for (const [k, d] of Object.entries(S.days)) if (k.startsWith(m) && dayUsed(d)) o[k] = d; return o; }
-function profil() { const { apiKey, ...settings } = S.settings; return { version: 1, settings, foods: S.foods, recipes: S.recipes, meals: S.meals, mf: S.mf, aiUsage: S.aiUsage || {}, checkins: S.checkins || [], microCache: S.microCache || {}, pieces: S.pieces || {}, supps: S.supps || [], aiCalib: S.aiCalib || [] }; }
+function profil() { const { apiKey, ...settings } = S.settings; return { version: 1, settings, foods: S.foods, recipes: S.recipes, meals: S.meals, mf: S.mf, aiUsage: S.aiUsage || {}, checkins: S.checkins || [], microCache: S.microCache || {}, pieces: S.pieces || {}, supps: S.supps || [], aiCalib: S.aiCalib || [], aiCompare: S.aiCompare || [] }; }
 let syncTimer = null, syncing = false, syncAgain = false;
 function scheduleSync(ms = 2000) { if (!CFG.token) return; clearTimeout(syncTimer); syncTimer = setTimeout(sync, ms); }
 function setSync(state, text) {
@@ -456,7 +456,7 @@ async function syncProfil(remoteSha) {
       const g = await ghGet(path), r = (g && g.json) || {}, b = JSON.parse(base || '{}'), same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
       if (g) { sha = g.sha; for (const k of Object.keys(r)) if (k !== 'settings') { if (isObj(out[k]) && isObj(r[k])) out[k] = merge3(b[k], out[k], r[k]); else if (same(out[k], b[k]) && !same(r[k], b[k])) out[k] = r[k]; }
         const ls = out.settings || {}, bs = b.settings || {}, rs = r.settings || {}; for (const k of Object.keys(rs)) if (same(ls[k], bs[k])) ls[k] = rs[k];
-        S.settings = { ...S.settings, ...ls }; for (const k of ['foods', 'mf', 'recipes', 'meals', 'aiUsage', 'checkins', 'microCache', 'pieces', 'supps', 'aiCalib']) if (out[k] !== undefined) S[k] = out[k]; saveLocal(); }
+        S.settings = { ...S.settings, ...ls }; for (const k of ['foods', 'mf', 'recipes', 'meals', 'aiUsage', 'checkins', 'microCache', 'pieces', 'supps', 'aiCalib', 'aiCompare']) if (out[k] !== undefined) S[k] = out[k]; saveLocal(); }
     }
     for (let attempt = 0; attempt < 3; attempt++) {
       try { META.sha[path] = await ghPut(path, out, sha, 'Réglages et aliments'); META.base[path] = JSON.stringify(profil()); return; }
@@ -466,7 +466,7 @@ async function syncProfil(remoteSha) {
   const g = await ghGet(path); if (!g) return;
   const p = g.json || {};
   S.settings = { ...S.settings, ...(p.settings || {}), apiKey: S.settings.apiKey };
-  S.foods = p.foods || S.foods; S.mf = p.mf || S.mf; S.recipes = p.recipes || S.recipes; S.meals = p.meals || S.meals; S.aiUsage = p.aiUsage || S.aiUsage || {}; S.checkins = p.checkins || S.checkins || []; S.microCache = p.microCache || S.microCache || {}; S.pieces = p.pieces || S.pieces || {}; S.supps = p.supps || S.supps || []; S.aiCalib = p.aiCalib || S.aiCalib || [];
+  S.foods = p.foods || S.foods; S.mf = p.mf || S.mf; S.recipes = p.recipes || S.recipes; S.meals = p.meals || S.meals; S.aiUsage = p.aiUsage || S.aiUsage || {}; S.checkins = p.checkins || S.checkins || []; S.microCache = p.microCache || S.microCache || {}; S.pieces = p.pieces || S.pieces || {}; S.supps = p.supps || S.supps || []; S.aiCalib = p.aiCalib || S.aiCalib || []; S.aiCompare = p.aiCompare || S.aiCompare || [];
   META.sha[path] = g.sha; META.base[path] = JSON.stringify(profil());
 }
 async function sync() {
@@ -1754,25 +1754,28 @@ function resizeImage(file, max = 1024) {
   });
 }
 // Plafond large : seuls les jetons réellement produits sont facturés, et une réponse coupée donne un JSON illisible
-async function askAI(content, maxTokens = 8000) {
+async function askAI(content, maxTokens = 8000) { return (await callAI(S.settings.model, content, maxTokens)).txt; }
+async function callAI(model, content, maxTokens) {
   if (!S.settings.apiKey) throw new Error('ajoute ta clé API Anthropic dans Réglages');
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': S.settings.apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: JSON.stringify({ model: S.settings.model, max_tokens: maxTokens, messages: [{ role: 'user', content }] })
+    body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: 'user', content }] })
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error && j.error.message || r.status);
   // Suivi des dépenses : jetons renvoyés par l'API × prix publics du modèle ($ par million de jetons)
+  let cost = 0;
   try {
-    const u = j.usage || {}, m = String(S.settings.model || ''), pr = /opus/.test(m) ? [4, 20] : /haiku/.test(m) ? [0.1, 0.5] : [2, 10];
-    const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), cost = (inTok * pr[0] + (u.output_tokens || 0) * pr[1]) / 1e6;
+    const u = j.usage || {}, m = String(model || ''), pr = /opus/.test(m) ? [4, 20] : /haiku/.test(m) ? [0.1, 0.5] : [2, 10];
+    const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0); cost = (inTok * pr[0] + (u.output_tokens || 0) * pr[1]) / 1e6;
     const mk = today().slice(0, 7); S.aiUsage = S.aiUsage || {}; const o = S.aiUsage[mk] || (S.aiUsage[mk] = { n: 0, cost: 0 });
     o.n++; o.cost += cost; save();
   } catch (e) {}
+  if (j.stop_reason === 'refusal') throw new Error('l’IA a refusé cette demande');
   const txt = (j.content || []).map(c => c.text || '').join('');
   if (j.stop_reason === 'max_tokens') console.log('réponse IA coupée', txt.length);
-  return txt;
+  return { txt, cost };
 }
 const cutJSON = (txt, a, b) => { try { return parseAIJSON(txt, a, b); } catch (e) { throw new Error('réponse de l’IA illisible ou incomplète, réessaie'); } };
 // Version tolérante : retire les blocs ```json, les virgules finales et les nombres écrits « 1,5 »
@@ -1808,7 +1811,7 @@ Lis les valeurs POUR 100 g (ou 100 ml). Si le tableau ne donne que des valeurs p
 - « sucres » = dont sucres, « ags » = dont acides gras saturés, « sel » = Sel en g (si seul le sodium est donné, sel = sodium × 2,5).
 - « portion_g » : poids d’une portion indiqué sur l’emballage, sinon null.
 Mets null pour toute valeur illisible. Réponds UNIQUEMENT avec un objet JSON : {"nom":null,"kcal":0,"proteines":0,"glucides":0,"lipides":0,"fibres":0,"sucres":0,"ags":0,"sel":0,"portion_g":null}`;
-    const o = cutJSON(await askAI([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: prompt }], 2000), '{', '}');
+    const o = cutJSON(await askAI([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: prompt }]), '{', '}');
     if (!$('#mK')) return;
     if (o.nom && !$('#mName').value.trim()) $('#mName').value = o.nom;
     const set = (id, v) => { if (num(v) != null) $(id).value = r1(num(v)); };
@@ -2032,6 +2035,78 @@ function aiCalibText() {
   const ratio = L.reduce((s, c) => s + Math.log(c.real / c.ai), 0) / L.length, pct = Math.round((Math.exp(ratio) - 1) * 100);
   return `\n   Corrections faites par l’utilisateur après pesée sur ses photos précédentes (tiens-en compte, ses assiettes et portions suivent ces tendances${pct ? ` ; en moyenne tes estimations étaient ${pct > 0 ? 'trop faibles' : 'trop fortes'} de ${Math.abs(pct)} %` : ''}) :\n` + L.map(c => `   - ${c.n} : estimé ${c.ai} g, pesé ${c.real} g`).join('\n');
 }
+// test = comparaison des modèles : sans les corrections passées (elles contiennent les poids réels) ni les micronutriments (réponse plus courte, donc moins chère)
+function photoPrompt(platUser, hint, test = false) {
+  return `Tu es nutritionniste. Analyse cette photo de repas, cuisine française familiale le plus souvent.
+0. ${platUser ? `L’utilisateur précise que ce plat est : « ${platUser} ». Fais-lui confiance plutôt qu’à ton impression visuelle et décompose CE plat selon sa recette habituelle, en estimant les quantités d’après la photo.` : `Identifie d’abord le plat. Pense aux plats français et régionaux (tartiflette, raclette, gratin dauphinois, croziflette, hachis parmentier, endives au jambon, carbonade, welsh, potjevleesch…). Des rondelles de pommes de terre nappées de fromage fondu avec lardons ou oignons sont une tartiflette (reblochon), pas des pâtes ni des raviolis. Ne conclus à des pâtes farcies que si tu vois nettement des bords de pâte soudés.`}
+1. Identifie chaque composant visible, y compris ce qui est dessous ou mélangé (féculents sous la garniture, sauce, huile).
+2. Estime le poids de chaque composant tel que servi (cuit) d’après la surface qu’il occupe et son épaisseur, en t’aidant de la taille de l’assiette ou du bol (assiette ≈ 26 cm, bol ≈ 15 cm) et des couverts. Ne pars pas d’une portion « type » : une portion de pâtes ou de riz cuits va de 100 g (petite) à 300 g (grande), décide d’après ce que tu vois.${test ? '' : aiCalibText()}
+3. Compte les matières grasses de cuisson et les sauces qui enrobent les aliments comme des éléments à part, même si elles se voient peu. Ne compte PAS les traces de sauce ou de vinaigrette étalées sur une assiette presque vide : elles restent dans l’assiette.
+   Pour les petits aliments qu’on peut compter, compte-les et utilise un poids unitaire réaliste (olive noire ≈ 4 g, olive verte ≈ 5 g, tomate cerise ≈ 15 g, quartier de tomate cerise ≈ 4 g, noix ou amande ≈ 1,2 g, radis ≈ 10 g, crevette décortiquée ≈ 6 g).
+   Si l’assiette semble déjà en partie mangée, n’estime que ce qui est visible.
+4. Donne les valeurs nutritionnelles pour ces quantités (table Ciqual si possible ; glucides hors fibres).${hint ? ' Précisions de l’utilisateur : ' + hint + '\n   Si l’utilisateur donne un poids cru (ex. « 220 g de pommes de terre crues »), garde ce poids et décris l’ingrédient à l’état cru (nom et « ciqual »), au lieu d’estimer le poids cuit.' : ''}
+5. ${AI_NOVA}
+${test ? '' : `« micro » : micronutriments pour la quantité (sucres et AG saturés en g, sodium en mg, etc.).\n`}${AI_CIQ}
+Donne aussi un nom court au plat (ex. « Pâtes à la saucisse »).
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour : {"plat":"…","ingredients":[${test ? AI_ITEM_REF.replace(/,"micro":\{[^}]*\}/, '') : AI_ITEM_REF}]}`;
+}
+/* ---------- Comparer les modèles sur des assiettes pesées ----------
+   La même photo part à chaque modèle ; on compare le poids estimé au poids pesé. La photo n'est pas enregistrée. */
+const CMP_MODELS = [['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-opus-5-6', 'Opus 5.6']];
+const cmpName = m => (CMP_MODELS.find(x => x[0] === m) || [m, m])[1];
+const cmpErr = (g, real) => (g - real) / real * 100;
+// Bilan sur les seules assiettes où tous les modèles comparés ont répondu : sinon les moyennes ne portent pas sur les mêmes plats
+function cmpStats() {
+  const L = (S.aiCompare || []).filter(t => CMP_MODELS.every(([m]) => t.r.some(x => x.m === m && x.g > 0)));
+  return { n: L.length, rows: CMP_MODELS.map(([m]) => {
+    const E = L.map(t => cmpErr(t.r.find(x => x.m === m).g, t.real)), avg = a => a.reduce((s, x) => s + x, 0) / (a.length || 1);
+    return { m, abs: avg(E.map(Math.abs)), bias: avg(E), cost: avg(L.map(t => t.r.find(x => x.m === m).cost || 0)) };
+  }) };
+}
+function openCompare() {
+  if (needKey('Comparer les modèles')) return;
+  const T = S.aiCompare || [], st = cmpStats(), sg = v => (v > 0 ? '+' : '') + r0(v) + ' %';
+  openSheet(`<h3>Comparer les modèles</h3>
+    <p class="mute">Choisis la photo d’une assiette que tu as pesée entière, sans rien retirer après la photo. Chaque modèle l’estime sans connaître le poids. Compte 5 à 8 centimes par assiette.</p>
+    <label>Plat réel</label><input id="cN" placeholder="ex. tartiflette">
+    <label>Poids pesé, sans l’assiette (g)</label><input id="cG" type="number" inputmode="decimal">
+    <input type="file" id="cF" accept="image/*" hidden>
+    <button class="btn pri" id="cGo" style="width:100%;margin-top:10px">Choisir la photo et comparer</button>
+    <div id="cMsg" class="mute xs" style="margin-top:6px" role="status"></div>
+    ${st.n ? `<div class="card" style="margin-top:12px"><h2>Bilan sur ${st.n} assiette${st.n > 1 ? 's' : ''}</h2>
+      ${st.rows.map(x => `<div class="entry"><div><b>${cmpName(x.m)}</b><div class="mute xs">écart moyen ${r0(x.abs)} % · tendance ${sg(x.bias)} · ${(x.cost * 100).toFixed(1).replace('.', ',')} centime par photo</div></div>${S.settings.model === x.m ? '<span class="mute xs">utilisé</span>' : `<button class="btn sm" data-usem="${x.m}">Utiliser</button>`}</div>`).join('')}
+      <p class="mute xs" style="margin-bottom:0">${st.n < 6 ? 'Trop peu d’assiettes pour conclure : vise au moins 6.' : 'Un écart de quelques points entre deux modèles peut venir du hasard.'} Avec Opus 5.6, Anthropic conserve les requêtes 30 jours.</p></div>` : ''}
+    ${T.length ? `<h3 style="margin-top:14px">Assiettes testées</h3>${T.map((t, i) => `<div class="entry"><div><b>${esc(t.plat)}</b> · pesé ${r0(t.real)} g
+      ${t.r.map(x => `<div class="mute xs">${cmpName(x.m)} : ${x.g > 0 ? `${r0(x.g)} g (${sg(cmpErr(x.g, t.real))}), « ${esc(x.plat)} »` : 'échec, ' + esc(x.err || 'pas de poids')}</div>`).join('')}</div><button class="btn sm danger" data-delc="${i}" aria-label="Supprimer ce test">×</button></div>`).reverse().join('')}` : ''}
+    <button class="btn" id="close" style="margin-top:12px">Fermer</button>`);
+  $('#close').onclick = closeSheet;
+  $('#cGo').onclick = () => {
+    if (!$('#cN').value.trim()) return toast('Indique le plat réel');
+    if (!(num($('#cG').value) > 0)) return toast('Indique le poids pesé');
+    $('#cF').value = ''; $('#cF').click();
+  };
+  $('#cF').onchange = e => { if (e.target.files[0]) runCompare(e.target.files[0], $('#cN').value.trim(), num($('#cG').value)); };
+  document.querySelectorAll('[data-usem]').forEach(b => b.onclick = () => { S.settings.model = b.dataset.usem; save(); render(); openCompare(); toast('Photo IA : ' + cmpName(b.dataset.usem)); });
+  document.querySelectorAll('[data-delc]').forEach(b => b.onclick = () => { S.aiCompare.splice(+b.dataset.delc, 1); save(); openCompare(); });
+}
+async function runCompare(file, plat, real) {
+  const go = $('#cGo'), msg = $('#cMsg'); go.disabled = true; msg.textContent = 'Analyse par les 3 modèles, environ une minute…';
+  try {
+    const data = await resizeImage(file), content = [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: photoPrompt('', '', true) }];
+    const res = await Promise.all(CMP_MODELS.map(async ([m]) => {
+      try {
+        const { txt, cost } = await callAI(m, content, 8000);
+        try {
+          const d = parseAiDish(txt), it = d.items.map(x => [String(x.nom || '').slice(0, 40), r0(num(x.grammes) || 0)]);
+          return { m, cost, plat: String(d.plat || '').slice(0, 60), g: it.reduce((s, x) => s + x[1], 0), kcal: r0(d.items.reduce((s, x) => s + aiKcal(x), 0)), it };
+        } catch (e) { return { m, cost, err: String(e.message || e).slice(0, 120) }; }
+      } catch (e) { return { m, err: String(e.message || e).slice(0, 120) }; }
+    }));
+    if (res.every(x => x.err)) throw new Error(res[0].err);
+    S.aiCompare = [...(S.aiCompare || []), { id: uid(), d: today(), plat: plat.slice(0, 60), real, r: res }].slice(-30);
+    save(); if (msg.isConnected) openCompare(); else toast('Comparaison terminée : voir Réglages, Comparer les modèles', 4000);
+  } catch (e) { go.disabled = false; msg.textContent = 'Échec : ' + (e.message || e); }
+}
 let lastPhoto = null; // photo gardée en mémoire pour relancer l'analyse avec le bon nom de plat
 async function analysePhoto(file, platUser = '') {
   const out = $('#aiRes'); if (!out) return;
@@ -2040,19 +2115,7 @@ async function analysePhoto(file, platUser = '') {
     const data = file ? await resizeImage(file) : lastPhoto; if (!data) throw new Error('photo introuvable, reprends-la');
     lastPhoto = data;
     const hint = ($('#hint') && $('#hint').value.trim()) || '';
-    const prompt = `Tu es nutritionniste. Analyse cette photo de repas, cuisine française familiale le plus souvent.
-0. ${platUser ? `L’utilisateur précise que ce plat est : « ${platUser} ». Fais-lui confiance plutôt qu’à ton impression visuelle et décompose CE plat selon sa recette habituelle, en estimant les quantités d’après la photo.` : `Identifie d’abord le plat. Pense aux plats français et régionaux (tartiflette, raclette, gratin dauphinois, croziflette, hachis parmentier, endives au jambon, carbonade, welsh, potjevleesch…). Des rondelles de pommes de terre nappées de fromage fondu avec lardons ou oignons sont une tartiflette (reblochon), pas des pâtes ni des raviolis. Ne conclus à des pâtes farcies que si tu vois nettement des bords de pâte soudés.`}
-1. Identifie chaque composant visible, y compris ce qui est dessous ou mélangé (féculents sous la garniture, sauce, huile).
-2. Estime le poids de chaque composant tel que servi (cuit) d’après la surface qu’il occupe et son épaisseur, en t’aidant de la taille de l’assiette ou du bol (assiette ≈ 26 cm, bol ≈ 15 cm) et des couverts. Ne pars pas d’une portion « type » : une portion de pâtes ou de riz cuits va de 100 g (petite) à 300 g (grande), décide d’après ce que tu vois.${aiCalibText()}
-3. Compte les matières grasses de cuisson et les sauces qui enrobent les aliments comme des éléments à part, même si elles se voient peu. Ne compte PAS les traces de sauce ou de vinaigrette étalées sur une assiette presque vide : elles restent dans l’assiette.
-   Pour les petits aliments qu’on peut compter, compte-les et utilise un poids unitaire réaliste (olive noire ≈ 4 g, olive verte ≈ 5 g, tomate cerise ≈ 15 g, quartier de tomate cerise ≈ 4 g, noix ou amande ≈ 1,2 g, radis ≈ 10 g, crevette décortiquée ≈ 6 g).
-   Si l’assiette semble déjà en partie mangée, n’estime que ce qui est visible.
-4. Donne les valeurs nutritionnelles pour ces quantités (table Ciqual si possible ; glucides hors fibres).${hint ? ' Précisions de l’utilisateur : ' + hint + '\n   Si l’utilisateur donne un poids cru (ex. « 220 g de pommes de terre crues »), garde ce poids et décris l’ingrédient à l’état cru (nom et « ciqual »), au lieu d’estimer le poids cuit.' : ''}
-5. ${AI_NOVA}
-« micro » : micronutriments pour la quantité (sucres et AG saturés en g, sodium en mg, etc.).
-${AI_CIQ}
-Donne aussi un nom court au plat (ex. « Pâtes à la saucisse »).
-Réponds UNIQUEMENT avec un objet JSON, sans texte autour : {"plat":"…","ingredients":[${AI_ITEM_REF}]}`;
+    const prompt = photoPrompt(platUser, hint);
     const txt = await askAI([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: prompt }]);
     const dish = parseAiDish(txt);
     out.innerHTML = '<p class="mute">Recherche des aliments dans la table Ciqual…</p>';
@@ -2143,7 +2206,7 @@ ${list}
 
 Réponds UNIQUEMENT avec un tableau JSON de ${idx.length} entier${idx.length > 1 ? 's' : ''}, dans l’ordre des aliments.`;
   let pick = [];
-  try { pick = cutJSON(await askAI([{ type: 'text', text: prompt }], 400), '[', ']'); } catch (e) { console.log('Ciqual : choix impossible', e.message); }
+  try { pick = cutJSON(await askAI([{ type: 'text', text: prompt }], 4000), '[', ']'); } catch (e) { console.log('Ciqual : choix impossible', e.message); }
   idx.forEach((i, n) => {
     const it = items[i], k = 100 / num(it.grammes), j = Math.round(num(pick[n]) || 0);
     const ai = { label: 'Estimation de l’IA', src: 'ai', per: { kcal: aiKcal(it) * k, p: (num(it.proteines) || 0) * k, c: (num(it.glucides) || 0) * k, f: (num(it.lipides) || 0) * k, fib: (num(it.fibres) || 0) * k, m: mulM(aiMicros(it.micro), k) } };
@@ -2999,6 +3062,7 @@ function renderReglages() {
     <p class="mute xs" style="margin-bottom:0">${NATIVE ? esc(REM.status || 'Une notification arrive chaque semaine sur le téléphone.') : 'Notification sur l’appli Android ; ici, une carte s’affiche dans le journal ce jour-là.'}</p></div>
   <div class="card"><h2>Photo IA</h2><label>Clé API Anthropic</label><input type="password" data-k="apiKey" data-str value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off">
     <label style="margin-top:8px">Modèle</label><input data-k="model" data-str value="${esc(s.model)}">
+    <button class="btn" id="cmpAi" style="width:100%;margin-top:10px">Comparer les modèles sur mes assiettes pesées</button>
     <p class="mute">La clé reste sur cet appareil et n’est jamais envoyée sur GitHub.</p>
     ${(() => {
       const U = S.aiUsage || {}, mk = today().slice(0, 7), m = U[mk] || { n: 0, cost: 0 };
@@ -3025,6 +3089,7 @@ function renderReglages() {
     CFG[k] = v; saveCfg(); sync();
   });
   $('#syncNow').onclick = () => sync();
+  $('#cmpAi').onclick = openCompare;
   if ($('#doUpd2')) $('#doUpd2').onclick = doUpdate;
   if ($('#chkUpd')) $('#chkUpd').onclick = () => { toast('Vérification…'); checkUpdate(true).then(() => toast(updAvailable() ? 'Une mise à jour est disponible' : 'L’appli est à jour')); };
   if ($('#exp')) $('#exp').onclick = () => {
