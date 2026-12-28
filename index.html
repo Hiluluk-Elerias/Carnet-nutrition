@@ -312,7 +312,7 @@ function defaults() {
       window: 28,           // ancien modèle : jours utilisés pour estimer la dépense
       smooth: 0.9,          // ancien modèle : lissage de la dépense (0 = aucun)
       kcalPerKg: 7000,      // énergie d'un kg de masse perdue ou prise
-      apiKey: '', model: 'claude-sonnet-5-5',
+      apiKey: '', model: 'claude-sonnet-5-6', modelMig: 1,
       measDay: 0, measTime: '09:00', journalView: 'repas', targetMode: 'jour', checkinDay: 0 // rappel mensurations : 0 = dimanche, 6 = samedi, -1 = désactivé
     },
     days: {},   // 'AAAA-MM-JJ' -> {entries:[], weight:null}
@@ -325,6 +325,8 @@ function defaults() {
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
+    // Passage unique de Sonnet 5.5 à 5.6 (même tarif) : le modèle enregistré prime sur celui par défaut. Un retour manuel à 5.5 est ensuite respecté.
+    if (s && s.settings && !s.settings.modelMig) { if (s.settings.model === 'claude-sonnet-5-5') s.settings.model = 'claude-sonnet-5-6'; s.settings.modelMig = 1; }
     if (s) { const d = defaults(); s.settings = { ...d.settings, ...s.settings }; s.days = s.days || {}; s.foods = s.foods || []; s.mf = s.mf || {}; s.recipes = s.recipes || []; s.meals = s.meals || []; s.aiUsage = s.aiUsage || {}; s.checkins = s.checkins || []; s.microCache = s.microCache || {}; s.pieces = s.pieces || {}; s.supps = s.supps || []; s.aiCalib = s.aiCalib || []; s.aiCompare = s.aiCompare || []; return s; }
   } catch (e) {}
   return defaults();
@@ -1760,7 +1762,7 @@ async function callAI(model, content, maxTokens) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': S.settings.apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: 'user', content }] })
+    body: JSON.stringify({ model, max_tokens: maxTokens, ...(/-5-6$/.test(model) ? { output_config: { effort: 'medium' } } : {}), messages: [{ role: 'user', content }] })
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error && j.error.message || r.status);
